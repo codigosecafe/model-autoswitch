@@ -26,6 +26,17 @@ No prompt do Claude Code:
 
 Responda `y` para adicionar o marketplace e escolha o escopo. Depois ajuste as opções em `/config` (linhas `model-autoswitch.*`).
 
+### Atualizar uma instalação existente
+
+Instalar de novo não atualiza. Depois que a versão nova estiver no `main` do GitHub, rode no terminal:
+
+```bash
+claude plugin marketplace update model-autoswitch
+claude plugin update model-autoswitch@model-autoswitch
+```
+
+Reinicie o Claude Code depois. Para confirmar a versão, veja `version` em `~/.claude/plugins/cache/model-autoswitch/model-autoswitch/`.
+
 ## Uso
 
 ```
