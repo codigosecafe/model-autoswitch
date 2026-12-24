@@ -1,5 +1,5 @@
 import { DEFAULT_PRICES, priceAt, type PriceTable } from './pricing'
-import type { State, Tier } from './types'
+import { TRAIL_CAP, type State, type SwitchRecord, type Tier } from './types'
 import { cacheShare } from './live'
 
 /** Contagem de tokens de uma requisição (ou turno), como a API reporta. */
@@ -89,8 +89,35 @@ export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICE
     warmSwitches: s.warmSwitches + (moved && hit ? 1 : 0),
     coldSwitches: s.coldSwitches + (moved && !hit ? 1 : 0),
     last: { tier: used, context: promptTokens(u), routed: step.routed, cache: cacheShare(u) },
+    tally: {
+      ...s.tally,
+      input: s.tally.input + u.input_tokens, output: s.tally.output + u.output_tokens,
+      read: s.tally.read + u.cache_read_input_tokens, write: s.tally.write + u.cache_creation_input_tokens,
+    },
+    // Um ponto por turno: os passos seguintes atualizam o último.
+    trail: step.isFirst ? [...s.trail, promptTokens(u)].slice(-TRAIL_CAP) : [...s.trail.slice(0, -1), promptTokens(u)],
   }
 }
+
+/** O que a troca custou no cache: a diferença entre o que foi pago e o mesmo pedido com o contexto anterior já em cache. */
+export function switchRecord(before: State, usage: Usage, to: Tier, at: number, reason: string, prices: PriceTable = DEFAULT_PRICES): SwitchRecord | null {
+  if (!before.last || before.last.tier === to) return null
+  const u = clean(usage)
+  return {
+    at, from: before.last.tier, to, reason, read: u.cache_read_input_tokens, write: u.cache_creation_input_tokens,
+    recacheUsd: usageCost(u, to, prices) - usageCost(withoutRecache(u, before.last.context), to, prices),
+  }
+}
+
+/** De onde vem o efeito do plugin. As parcelas somam `pluginSavedUsd`: nada é contado duas vezes. */
+export const savingsByStrategy = (s: State) => ({
+  routing: s.sessionUsd - s.costUsd,
+  classifier: -s.classifierUsd,
+  cacheAvoided: s.keep.avoidedUsd,
+  cachePings: -s.keep.usd,
+})
+/** Quanto o próprio plugin gastou em chamadas. */
+export const overheadUsd = (s: Pick<State, 'classifierUsd' | 'keep'>): number => s.classifierUsd + s.keep.usd
 
 /** Manutenção do cache: reescritas evitadas menos os pings. Parcela separada: não entra em `costUsd` nem em `sessionUsd`. */
 export const keepNetUsd = (s: Pick<State, 'keep'>): number => s.keep.avoidedUsd - s.keep.usd

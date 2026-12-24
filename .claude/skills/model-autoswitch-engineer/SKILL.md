@@ -20,6 +20,7 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 | Cache: registro por modelo, políticas, orçamento, envio a frio | `core/cache.ts` |
 | AutoKeepwarm: pausas, ping, livro do dia | `hooks/keepwarm.ts` |
 | Composição do contexto | `core/health.ts` |
+| Painel: conteúdo das abas (puro) e desenho, preferências, abertura | `core/panel.ts`, `hooks/pane.tsx` |
 | Avaliação | `eval/` |
 
 `core/` não importa `claude-code` nem usa `$`. Novo fornecedor é novo adaptador, não `if` no core.
@@ -30,7 +31,7 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 - Preço, cache, "quanto economizou": `references/cost-model.md`
 - Cache, AutoKeepwarm, preaquecer, compactar: `references/cache-policy.md`
 - Medir ou comparar: `references/evaluation.md`
-- Hooks, troca de modelo, Codex: `references/platform-capabilities.md`
+- Hooks, painel, troca de modelo, Codex: `references/platform-capabilities.md`
 - Estado conhecido, problemas e roadmap: `docs/auditoria-*.md`, o mais recente
 
 ## Fluxo
@@ -76,6 +77,8 @@ Cada uma tem teste; mudar qualquer uma exige evidência e registro.
 - `dry-run` é o padrão e não altera requisição nenhuma.
 - Log e estado não guardam texto de prompt.
 - Só o usuário autoriza gasto de manutenção: comando, painel ou configuração. A ferramenta que o modelo chama não pode.
+- O painel não calcula custo nem decide: conta em `core/cost.ts` e `core/cache.ts`, e cada botão chama a mesma função do comando. O roteamento funciona sem ele.
+- O painel nunca pede foco, não chama modelo e fechado não lê nem redesenha.
 - Nenhum ping durante um turno, depois do fim da sessão, com o modo `off` ou logo após uma falha.
 
 ## Ao afirmar economia

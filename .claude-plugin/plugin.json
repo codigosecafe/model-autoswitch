@@ -8,6 +8,12 @@
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
+    "autoOpen": {
+      "type": "boolean",
+      "title": "Abrir o painel sozinho",
+      "description": "Abre o painel lateral em toda sessão, sem tirar o foco do prompt. A escolha feita no painel ou em /autoswitch live auto|manual vale sobre esta opção.",
+      "default": false
+    },
     "statusLine": {
       "type": "boolean",
       "title": "Linha de status",

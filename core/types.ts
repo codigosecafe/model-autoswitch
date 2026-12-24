@@ -40,6 +40,8 @@ export type Config = {
   dedupeReads?: boolean
   /** Liga a linha de status do plugin no terminal, composta com a sua. */
   statusLine?: boolean
+  /** Abre o painel em toda sessão, até a pessoa escolher outra coisa no próprio painel. */
+  autoOpen?: boolean
   /** Manutenção automática do cache em pausas. Desligada até o usuário escolher uma política. */
   autoKeepwarm?: Policy
   /** Tetos de manutenção em US$ de lista; 0 = calculado pelo plugin. */
@@ -75,6 +77,32 @@ export type KeepState = {
   budgetLeft: number | null
 }
 
+/** Contagens desta sessão, só para explicar o que aconteceu. Nenhuma decisão depende delas. */
+export type Tally = {
+  up: number
+  down: number
+  /** Trocas que a política quis e uma trava segurou (custo, cooldown ou silêncio). */
+  held: number
+  /** Trocas que o dry-run só recomendou. */
+  advised: number
+  /** Prompts que relataram falha da resposta anterior. */
+  reworks: number
+  /** Subidas por retrabalho repetido. */
+  escalations: number
+  /** Rota que falhou ou foi respondida por outro modelo. */
+  fallbacks: number
+  compactions: number
+  /** Releituras trocadas por referência, e os tokens que elas trariam (tamanho do arquivo ÷ 4). */
+  stubs: number
+  stubTokens: number
+  input: number
+  output: number
+  read: number
+  write: number
+}
+/** Última troca confirmada pela API e o que ela custou no cache. */
+export type SwitchRecord = { at: number; from: Tier; to: Tier; reason: string; read: number; write: number; recacheUsd: number }
+
 export type State = {
   promptsSinceSwitch: number
   silenceLeft: number
@@ -109,7 +137,13 @@ export type State = {
   /** Trocas cuja primeira requisição leu (ou reescreveu) o cache do destino. */
   warmSwitches: number
   coldSwitches: number
+  tally: Tally
+  lastSwitch: SwitchRecord | null
+  /** Contexto no fim de cada turno, do mais antigo ao mais novo (até TRAIL_CAP). */
+  trail: number[]
 }
+
+export const TRAIL_CAP = 24
 
 export type Input = {
   prompt: string
@@ -167,6 +201,10 @@ export const initialKeep = (): KeepState => ({
   lastPing: null, nextAt: null, strategy: 'KEEP', reason: 'aguardando a primeira resposta', pingUsd: null, budgetLeft: null,
 })
 
+export const initialTally = (): Tally => ({
+  up: 0, down: 0, held: 0, advised: 0, reworks: 0, escalations: 0, fallbacks: 0, compactions: 0, stubs: 0, stubTokens: 0, input: 0, output: 0, read: 0, write: 0,
+})
+
 export const initialState = (): State => ({
   promptsSinceSwitch: 99,
   silenceLeft: 0,
@@ -189,12 +227,15 @@ export const initialState = (): State => ({
   keep: initialKeep(),
   warmSwitches: 0,
   coldSwitches: 0,
+  tally: initialTally(),
+  lastSwitch: null,
+  trail: [],
 })
 
 /** Estado salvo por uma versão anterior pode não ter os campos novos: completa com os iniciais. */
 export const normalizeState = (raw: Partial<State> | undefined): State => {
   const d = initialState()
-  const s = { ...d, ...raw, turnsByTier: { ...d.turnsByTier, ...(raw?.turnsByTier ?? {}) }, keep: { ...d.keep, ...(raw?.keep ?? {}) } }
+  const s = { ...d, ...raw, turnsByTier: { ...d.turnsByTier, ...(raw?.turnsByTier ?? {}) }, keep: { ...d.keep, ...(raw?.keep ?? {}) }, tally: { ...d.tally, ...(raw?.tally ?? {}) } }
   // Sessão medida por versão anterior: sem o contrafactual, assume efeito zero até aqui.
   if (raw && raw.sessionUsd === undefined) s.sessionUsd = s.costUsd
   return s
