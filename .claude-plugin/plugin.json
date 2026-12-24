@@ -66,7 +66,7 @@
     "contextLimit": {
       "type": "number",
       "title": "Limite de contexto (tokens)",
-      "description": "Acima disso, com cache quente, só troca se a economia estimada superar o custo de recache.",
+      "description": "Acima disso, com cache quente, não sobe além do modelo que você escolheu, salvo regra forte ou retrabalho. Descer sempre exige economia líquida estimada.",
       "default": 120000
     },
     "cooldown": {
@@ -86,6 +86,12 @@
       "title": "Turnos esperados",
       "description": "Quantos turnos futuros assumir ao estimar a economia de uma troca.",
       "default": 8
+    },
+    "haikuMaxContext": {
+      "type": "number",
+      "title": "Contexto máximo no Haiku (tokens)",
+      "description": "Acima disso o piso é o Sonnet. O Haiku 4.5 (Bedrock, Vertex, Foundry) tem janela de 200k.",
+      "default": 150000
     },
     "useClassifier": {
       "type": "boolean",

@@ -1,0 +1,29 @@
+# Capacidades verificadas
+
+Conferido em 2026-12-23 com Claude Code 2.1.354 e codex-cli 0.166.0. Reverificar em versões novas; os tipos em `.claude-plugin/types/` podem estar atrasados.
+
+## Claude Code
+
+| Capacidade | Estado | Como foi verificado |
+| --- | --- | --- |
+| Trocar o modelo por requisição: `turn.step` com `next({ ...e, model })` | funciona, inclusive em turno com ferramentas; cache reaproveitado no 2º passo | sonda real |
+| `$.config.set({ key: 'model' })` | funciona no prompt atual, mas **grava o padrão global** em `~/.claude/settings.json`, até em `-p` | sonda real |
+| `/model <nome>` | também salva como padrão | [model-config](https://code.claude.com/docs/en/model-config.md) |
+| `$.session.model()` | modelo da sessão; não reflete a rota do plugin | sonda real |
+| `$.session.usage().promptCache` | `isWarm`, `ttl`, `expiresAt`; ausente em versões antigas (supor quente após a primeira resposta) | tipos e sonda |
+| `turn.step` / `turn.complete` `usage` | por requisição / soma do turno | tipos |
+| `$.model.classify` | só rótulos da lista ou `undefined`; rejeita em erro; sem uso de tokens no retorno | tipos e `eval/classifier.mjs` |
+| Argumentos em `tool.call` | ao lado de `tool` (`e.action`), **não** em `e.input` | teste de hook |
+| Troca de modelo invalida todo o cache | sim, cache é por modelo | [prompt-caching](https://code.claude.com/docs/en/prompt-caching.md) |
+
+Consequências: a linha de modelo do app segue mostrando o da sessão, por isso o status do plugin mostra a rota. `e.model` diferente do modelo da sessão indica fallback do motor ou skill com modelo próprio: não mexer.
+
+Não verificado: modelo bloqueado por `availableModels` na rota (o plugin volta ao da sessão se o turno terminar em erro, mas aquele turno se perde) e comportamento em Bedrock, Vertex e Foundry, onde `haiku` ainda é o 4.5.
+
+## Codex
+
+- Hooks **não** trocam o modelo: `UserPromptSubmit` recebe `model` só como entrada, e a saída aceita contexto ou bloqueio ([hooks](https://learn.chatgpt.com/docs/hooks.md)).
+- `codex app-server`: `turn/start` aceita `model` "for this turn and subsequent turns" (tipos gerados por `codex app-server generate-ts`). Serve a um cliente próprio, não à TUI. Marcado como experimental.
+- `codex exec -m <modelo>`: escolha por execução.
+
+Logo, hoje só dá para rotear o Codex por um cliente do app-server ou por wrapper de `codex exec`. Um hook pode, no máximo, sugerir. Não simular troca.

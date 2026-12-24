@@ -1,14 +1,26 @@
 import type { Tier } from './types'
 
 /** US$ por milhão de tokens. Tabela padrão, sobrescrevível pelo usuário. */
-export type Price = { input: number; output: number; cacheRead: number; cacheWrite: number }
+export type Price = {
+  input: number
+  output: number
+  cacheRead: number
+  /** Escrita de cache de 5 min. */
+  cacheWrite: number
+  /** Escrita de cache de 1 h (o que o Claude Code pede numa assinatura, dentro do plano). */
+  cacheWrite1h: number
+  /** Requisição com prompt acima de `longOver` tokens paga tudo multiplicado por `longFactor`. */
+  longOver?: number
+  longFactor?: number
+}
 export type PriceTable = Record<Tier, Price>
 
-// Tabela de lista (Opus 5.5, Sonnet 5.5, Haiku 5.5); escrita de cache 5 min = 1,25x a entrada.
+// Lista (Opus 5.6, Sonnet 5.6, Haiku 5.5), conferida em 2026-12-23:
+// https://platform.claude.com/docs/en/about-claude/pricing
 export const DEFAULT_PRICES: PriceTable = {
-  opus: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-  sonnet: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
-  haiku: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  opus: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8 },
+  sonnet: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, cacheWrite1h: 4 },
+  haiku: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, cacheWrite1h: 0.2, longOver: 100_000, longFactor: 5 },
 }
 
 /** Mescla uma tabela parcial (JSON do usuário) sobre a padrão; ignora lixo. */
@@ -25,6 +37,8 @@ export function mergePrices(json: string | undefined): PriceTable {
           const v = p[k]
           if (typeof v === 'number' && v >= 0) merged[k] = v
         }
+        // Tabela antiga do usuário, sem o preço de 1 h: mantém a proporção oficial (2x contra 1,25x a entrada).
+        if (p.cacheWrite !== undefined && p.cacheWrite1h === undefined) merged.cacheWrite1h = merged.cacheWrite * 1.6
         out[t] = merged
       }
     }
@@ -34,18 +48,41 @@ export function mergePrices(json: string | undefined): PriceTable {
   }
 }
 
-// Volume típico de um turno, só para estimar (não é medição).
-const OUT_TOKENS = 1500
-const NEW_WRITE_TOKENS = 3000
+// Volume típico de um prompt, só para estimar. Ordem de grandeza medida com eval/replay.mjs em 2026-12-23
+// (mediana de 5 requisições por prompt; média de ~830 tokens de saída por requisição).
+const STEPS = 5
+const OUT_TOKENS = 800
+const NEW_TOKENS = 3000
 
-/** Custo de reescrever `tokens` de contexto no cache do modelo de destino. */
-export function recacheCost(tokens: number, to: Tier, prices: PriceTable): number {
-  return (tokens / 1e6) * prices[to].cacheWrite
+/** Preços de `tier` para uma requisição com `promptTokens` de entrada (lidos, escritos e novos). */
+export function priceAt(tier: Tier, promptTokens: number, prices: PriceTable): Price {
+  const p = prices[tier]
+  if (!p.longOver || !p.longFactor || promptTokens <= p.longOver) return p
+  const k = p.longFactor
+  return {
+    ...p,
+    input: p.input * k,
+    output: p.output * k,
+    cacheRead: p.cacheRead * k,
+    cacheWrite: p.cacheWrite * k,
+    cacheWrite1h: p.cacheWrite1h * k,
+  }
 }
 
-/** Economia estimada por turno ao descer de `from` para `to` (negativa ao subir). */
-export function perTurnSaving(from: Tier, to: Tier, prices: PriceTable): number {
-  const f = prices[from]
-  const t = prices[to]
-  return ((f.output - t.output) * OUT_TOKENS + (f.cacheWrite - t.cacheWrite) * NEW_WRITE_TOKENS) / 1e6
+export type SwitchScenario = { contextTokens: number; cacheWarm: boolean; cacheTtl: '5m' | '1h'; turns: number }
+
+/**
+ * Economia líquida esperada ao trocar de `from` para `to` por `turns` prompts (negativa = prejuízo).
+ * Conta a saída, a releitura do contexto a cada requisição e a reescrita inteira do cache no destino.
+ */
+export function expectedSaving(from: Tier, to: Tier, s: SwitchScenario, prices: PriceTable): number {
+  const cost = (tier: Tier, warm: boolean): number => {
+    const p = priceAt(tier, s.contextTokens, prices)
+    const write = s.cacheTtl === '1h' ? p.cacheWrite1h : p.cacheWrite
+    const requests = Math.max(1, s.turns * STEPS)
+    const first = s.contextTokens * (warm ? p.cacheRead : write)
+    const reads = (requests - 1) * s.contextTokens * p.cacheRead
+    return (first + reads + requests * (OUT_TOKENS * p.output + NEW_TOKENS * write)) / 1e6
+  }
+  return cost(from, s.cacheWarm) - cost(to, false)
 }

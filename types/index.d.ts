@@ -12,6 +12,12 @@ declare module 'claude-code' {
         costUsd: number
         baselineUsd: number
         turnsByTier: { haiku: number; sonnet: number; opus: number }
+        sessionUsd: number
+        classifierUsd: number
+        route: 'haiku' | 'sonnet' | 'opus' | null
+        resume: 'haiku' | 'sonnet' | 'opus' | null
+        sessionModel: string | null
+        last: { tier: 'haiku' | 'sonnet' | 'opus'; context: number; routed: boolean } | null
       }
       /** Últimas decisões, mais recente primeiro. */
       log: string[]

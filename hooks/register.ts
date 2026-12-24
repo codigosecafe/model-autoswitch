@@ -2,14 +2,16 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import {
-  COMPLEXITY_LABELS,
+  CLASSIFIER_LABELS,
   DEFAULT_CONFIG,
   TIERS,
   afterPrompt,
   decide,
-  addTurn,
+  midTurnUpgrade,
+  addStep,
   initialState,
   normalizeState,
+  pluginSavedUsd,
   savedUsd,
   mergePrices,
   needsClassifier,
@@ -19,11 +21,14 @@ import {
   type Config,
   type Mode,
   type Rule,
+  type State,
   type Tier,
 } from '../core'
 
-const CACHE_TTL_MS = 5 * 60 * 1000
 const LOG_MAX = 20
+const CLASSIFIER_TIMEOUT_MS = 4000
+/** Só o que a pessoa mandou decide o modelo; notificações, agendamentos e outros agentes seguem a rota atual. */
+const HUMAN_ORIGINS = ['composer', 'bridge', 'sdk', 'unclassified']
 
 const stateAtom = atom({ plugin: 'model-autoswitch', key: 'state' } as const, initialState())
 const logAtom = atom({ plugin: 'model-autoswitch', key: 'log' } as const, [] as string[])
@@ -59,6 +64,7 @@ function readConfig(o: Readonly<Record<string, unknown>>): Config {
     cooldown: asNum(o.cooldown, d.cooldown),
     manualSilence: asNum(o.manualSilence, d.manualSilence),
     expectedTurns: asNum(o.expectedTurns, d.expectedTurns),
+    haikuMaxContext: asNum(o.haikuMaxContext, d.haikuMaxContext),
     useClassifier: o.useClassifier !== false,
     extraRules: parseRules(o.extraRules),
   }
@@ -67,7 +73,6 @@ function readConfig(o: Readonly<Record<string, unknown>>): Config {
 export const register: Register = (on, options) => {
   const base = readConfig(options)
   const prices = mergePrices(typeof options.prices === 'string' ? options.prices : undefined)
-  let lastTurnAt = 0
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -87,23 +92,47 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('turn.complete', async ($, e, next) => {
-    lastTurnAt = await $.clock.now()
-    // Mede só a conversa principal: custo real no modelo usado e na referência.
-    const used = tierOf(e.usage?.model)
-    if (e.usage && used && !e.agentId) {
+  // A troca vale por requisição: não toca no modelo da sessão nem no padrão salvo em settings.json.
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId) return yield* next(e) // subagentes escolhem o próprio modelo
+
+    const asked = tierOf(e.model)
+    let route: Tier | null = null
+    let session: Tier | undefined
+    let cacheWarm = e.index > 0
+    try {
       const cfg = await effective($, base)
-      const u = e.usage
+      const model: string = await $.session.model()
+      session = tierOf(model)
+      const state = normalizeState(await read($, stateAtom))
+      const saved = state.route
+      // Modelo diferente do da sessão, até na mesma família = fallback do motor ou skill com modelo próprio: respeitar.
+      if (cfg.mode === 'auto' && saved && saved !== asked && plainId(e.model) === plainId(model)) route = saved
+      if (!cacheWarm) cacheWarm = isWarm(await $.session.usage(), state)
+    } catch {
+      route = null
+    }
+
+    const r = yield* next(route ? { ...e, model: route } : e)
+
+    const used = tierOf(r.usage?.model)
+    if (r.usage && used) {
+      const usage = r.usage
+      const isFirst = e.index === 0
+      const routed = route !== null
+      await update($, stateAtom, s =>
+        addStep(normalizeState(s), { usage, used, session: session ?? used, baseline: base.baselineTier, cacheWarm, routed, isFirst }, prices),
+      )
+    }
+    return r
+  })
+
+  // Modelo da rota falhou ou recusou: volta ao da sessão e para de mexer por um tempo.
+  on('turn.complete', async ($, e, next) => {
+    if (!e.agentId && (e.reason === 'error' || e.reason === 'refusal')) {
       await update($, stateAtom, s => {
         const n = normalizeState(s)
-        const t = addTurn(
-          { turns: n.turns, costUsd: n.costUsd, baselineUsd: n.baselineUsd, turnsByTier: n.turnsByTier },
-          u,
-          used,
-          cfg.baselineTier,
-          prices,
-        )
-        return { ...n, ...t }
+        return n.route ? onManualSwitch(n, base) : n
       })
     }
     return next(e)
@@ -113,66 +142,90 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'model' }, async ($, e, next) => {
     if (e.origin.kind !== 'plugin') {
       const cfg = await effective($, base)
-      await update($, stateAtom, s => onManualSwitch(s, cfg))
+      await update($, stateAtom, s => onManualSwitch(normalizeState(s), cfg))
     }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, e.args) }))
 
   // Mesma ação por ferramenta: serve onde o app não roteia o slash command do plugin (ex.: Desktop).
   on('tool.call', { tool: 'mcp__model-autoswitch__autoswitch' }, async ($, e) => {
-    const arg = typeof (e.input as { action?: unknown })?.action === 'string' ? (e.input as { action: string }).action : 'status'
-    return { result: await runAutoswitch($, base, arg) }
+    // Os argumentos vêm ao lado de `tool` no evento, não dentro de `input`.
+    const { action } = e as { action?: unknown }
+    return { result: await runAutoswitch($, base, typeof action === 'string' ? action : 'status') }
   })
 
   on('prompt.submit', async ($, e, next) => {
     // Só prompts digitados: nada de comandos, mensagens ocultas ou prompts de outros plugins.
-    if (e.command || e.isMeta || e.origin.kind === 'plugin') return next(e)
+    if (e.command || e.isMeta || !HUMAN_ORIGINS.includes(e.origin.kind)) return next(e)
 
     const cfg = await effective($, base)
     if (cfg.mode === 'off') return next(e)
+    if (e.turnId) {
+      if (cfg.mode === 'auto') await upgradeMidTurn($, e.text, cfg).catch(() => undefined)
+      return next(e)
+    }
 
     try {
-      const current = tierOf(await $.session.model())
-      const usage = await $.session.usage()
-      const now = await $.clock.now()
+      const model = await $.session.model()
+      const session = tierOf(model)
+      // O plugin nunca muda o modelo da sessão: se mudou, foi o usuário (/model, seletor, configuração).
+      await update($, stateAtom, s => {
+        const n = normalizeState(s)
+        const changed = n.sessionModel !== null && n.sessionModel !== model
+        return { ...(changed ? onManualSwitch(n, cfg) : n), sessionModel: model }
+      })
       const state = normalizeState(await read($, stateAtom))
+      const usage = await $.session.usage()
 
       let classified: Complexity | undefined
-      if (needsClassifier(e.text, cfg)) {
-        const label = await $.model.classify(e.text.slice(0, 1500), COMPLEXITY_LABELS, { model: 'haiku' })
-        classified = (COMPLEXITY_LABELS as readonly (string | undefined)[]).includes(label)
-          ? (label as Complexity)
-          : undefined
+      let classifierFailed = false
+      if (session && state.silenceLeft === 0 && needsClassifier(e.text, cfg)) {
+        const before = usage.cost?.usd ?? 0
+        classified = await classify($, e.text)
+        classifierFailed = classified === undefined
+        const spent = Math.max(0, ((await $.session.usage()).cost?.usd ?? before) - before)
+        await update($, stateAtom, s => ({ ...normalizeState(s), classifierUsd: normalizeState(s).classifierUsd + spent }))
       }
 
+      const current = session && cfg.mode === 'auto' ? (state.route ?? session) : session
       const d = decide(
         {
           prompt: e.text,
           currentTier: current,
+          sessionTier: session,
           contextTokens: usage.context.tokens ?? 0,
-          cacheWarm: lastTurnAt > 0 && now - lastTurnAt < CACHE_TTL_MS,
+          cacheWarm: isWarm(usage, state),
+          cacheTtl: usage.promptCache?.ttl,
           classified,
+          classifierFailed,
         },
         cfg,
         state,
         prices,
       )
 
-      let didSwitch = false
-      if (d.shouldSwitch) {
-        didSwitch = await applyModel($, d.target)
-        if (didSwitch) $.ui.toast(`autoswitch: ${current ?? '?'} → ${d.target} (${d.reason})`)
+      const didSwitch = d.shouldSwitch
+      if (didSwitch) {
+        $.ui.toast(`autoswitch: ${current ?? '?'} → ${d.target} (${d.reason})`)
       } else if (d.wouldSwitch) {
         $.ui.status(`autoswitch dry-run: faria ${current ?? '?'} → ${d.target} (${d.reason})`)
-      } else {
+      }
+      if (cfg.mode === 'auto') {
+        const now = didSwitch ? d.target : current
+        // A linha de modelo do app segue mostrando o da sessão: o status diz qual roda de fato.
+        $.ui.status(now && now !== session ? `autoswitch: usando ${now}` : undefined)
+      } else if (!d.wouldSwitch) {
         $.ui.status(undefined)
       }
 
       const entry = `${didSwitch ? 'trocou' : d.wouldSwitch ? 'faria' : 'manteve'} ${current ?? '?'} → ${d.target}: ${d.reason}`
       await update($, logAtom, l => [entry, ...l].slice(0, LOG_MAX))
-      await update($, stateAtom, s => afterPrompt(s, e.text, d, didSwitch))
+      await update($, stateAtom, s => ({
+        ...afterPrompt(normalizeState(s), e.text, d, didSwitch),
+        ...(didSwitch ? { route: d.target === session ? null : d.target } : {}),
+      }))
     } catch {
       // Qualquer falha do plugin nunca bloqueia o prompt do usuário.
     }
@@ -186,22 +239,32 @@ async function effective($: any, base: Config): Promise<Config> {
   return override ? { ...base, mode: override } : base
 }
 
-/** Troca o modelo já, antes do turno começar: a linha de /config é imediata; /model só roda com a sessão ociosa. */
-async function applyModel($: any, tier: Tier): Promise<boolean> {
+/** Id sem o sufixo de janela (`claude-opus-4-6[1m]`). */
+const plainId = (id: string): string => id.replace(/\[.*\]$/, '')
+
+/** Prompt no meio do turno: pode tirar a tarefa de um modelo leve demais, nunca o contrário. */
+async function upgradeMidTurn($: any, text: string, cfg: Config): Promise<void> {
+  const session = tierOf(await $.session.model())
+  await update($, stateAtom, s => {
+    const n = normalizeState(s)
+    const target = session && n.route && midTurnUpgrade(text, n.route, session, cfg, n)
+    return target ? { ...n, route: target === session ? null : target, resume: null, switches: n.switches + 1 } : n
+  })
+}
+
+/** Versão do Claude Code sem `promptCache`: depois da primeira resposta, supõe quente (não troca de graça). */
+const isWarm = (u: { promptCache?: { isWarm: boolean } }, s: State): boolean => u.promptCache?.isWarm ?? s.last !== null
+
+/** Rótulo do Haiku, ou undefined se falhou, demorou ou respondeu fora da lista. O texto é dado: só o rótulo volta. */
+async function classify($: any, text: string): Promise<Complexity | undefined> {
   try {
-    const rows = await $.config.list()
-    if (rows.some((r: { key: string }) => r.key === 'model')) {
-      const r = await $.config.set({ key: 'model', value: tier })
-      if (!r?.deny) return true
-    }
+    const label = await Promise.race([
+      $.model.classify(text.slice(0, 1500), Object.keys(CLASSIFIER_LABELS), { model: 'haiku' }),
+      $.clock.sleep(CLASSIFIER_TIMEOUT_MS),
+    ])
+    return typeof label === 'string' ? CLASSIFIER_LABELS[label] : undefined
   } catch {
-    // cai para o comando
-  }
-  try {
-    await $.command.run({ command: 'model', args: tier })
-    return true
-  } catch {
-    return false
+    return undefined
   }
 }
 
@@ -213,13 +276,22 @@ async function runAutoswitch($: any, base: Config, args: string): Promise<string
   else if (arg === 'dry-run' || arg === 'dry') await update($, modeAtom, () => 'dry-run')
 
   const cfg = await effective($, base)
-  const s = normalizeState(await read($, stateAtom))
+  // Fora do auto não há rota: religar depois começa do modelo da sessão.
+  if (cfg.mode !== 'auto') {
+    await update($, stateAtom, s => ({ ...normalizeState(s), route: null, resume: null }))
+    $.ui.status(undefined)
+  }
+  const s: State = normalizeState(await read($, stateAtom))
   const log = await read($, logAtom)
   const lines = [
     `autoswitch: modo ${cfg.mode}, padrão ${cfg.defaultTier}, faixa ${cfg.minTier} a ${cfg.maxTier}`,
+    `modelo em uso: ${s.route ? `${s.route} (rota do plugin; a sessão segue com o seu)` : 'o da sessão'}`,
     `trocas: ${s.switches}, turnos medidos: ${s.turns} (haiku ${s.turnsByTier.haiku}, sonnet ${s.turnsByTier.sonnet}, opus ${s.turnsByTier.opus})`,
-    `custo real: US$ ${s.costUsd.toFixed(2)} | no ${cfg.baselineTier}: US$ ${s.baselineUsd.toFixed(2)} | economia medida: US$ ${savedUsd(s).toFixed(2)} (preços de lista; a fatura pode diferir)`,
-    `economia estimada nas trocas: US$ ${s.estSavedUsd.toFixed(2)}`,
+    `custo real: US$ ${s.costUsd.toFixed(2)} + classificador US$ ${s.classifierUsd.toFixed(4)}`,
+    `efeito do plugin (contra manter o modelo da sessão): US$ ${pluginSavedUsd(s).toFixed(2)}`,
+    `diferença para ${base.baselineTier} fixo: US$ ${savedUsd(s).toFixed(2)} (inclui a sua própria escolha de modelo)`,
+    `previsto nas trocas: US$ ${s.estSavedUsd.toFixed(2)} (estimativa; negativo = subiu por qualidade)`,
+    'preços de lista sobre os tokens reais; as comparações supõem os mesmos tokens no outro modelo',
     ...(log.length ? ['últimas decisões:', ...log.slice(0, 8).map((l: string) => `  ${l}`)] : []),
   ]
   return lines.join('\n')
