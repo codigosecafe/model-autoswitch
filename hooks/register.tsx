@@ -6,7 +6,6 @@ import {
   decideRead,
   panelModel,
   panelRows,
-  appendEvent,
   cacheShare,
   decisionEvents,
   savePercent,
@@ -16,19 +15,30 @@ import {
   contextText,
   configText,
   reportMarkdown,
-  type LiveEvent,
   isFullRead,
   readSig,
   remember,
   stubText,
+  POLICIES,
+  emptyDay,
+  initialState,
+  type DayLedger,
+  type LiveEvent,
   type ReadMap,
+  cacheStatus,
+  coldSend,
+  healthText,
+  keepText,
+  observeCache,
+  warmTokens,
+  type Policy,
+  type PriceTable,
   DEFAULT_CONFIG,
   TIERS,
   afterPrompt,
   decide,
   midTurnUpgrade,
   addStep,
-  initialState,
   normalizeState,
   pluginSavedUsd,
   savedUsd,
@@ -43,22 +53,30 @@ import {
   type State,
   type Tier,
 } from '../core'
+import { creditPause, hasRival, onActivity, onEnd, onIdle, onModelChange, onPrefixGone, recall, refresh, setPolicy, startKeep, type Pause } from './keepwarm'
+import { effective, emit, plainId, timeOf } from './state'
 
 const LOG_MAX = 20
 const CLASSIFIER_TIMEOUT_MS = 4000
 /** Só o que a pessoa mandou decide o modelo; notificações, agendamentos e outros agentes seguem a rota atual. */
 const HUMAN_ORIGINS = ['composer', 'bridge', 'sdk', 'unclassified']
 
+/** Também declarados em ./state e ./keepwarm: o validador exige a declaração no arquivo que lê. */
 const stateAtom = atom({ plugin: 'model-autoswitch', key: 'state' } as const, initialState())
 const logAtom = atom({ plugin: 'model-autoswitch', key: 'log' } as const, [] as string[])
 const eventsAtom = atom({ plugin: 'model-autoswitch', key: 'events' } as const, [] as LiveEvent[])
 const readsAtom = atom({ plugin: 'model-autoswitch', key: 'reads' } as const, {} as ReadMap)
 const modeAtom = atom({ plugin: 'model-autoswitch', key: 'mode' } as const, null as Mode | null)
+const policyAtom = atom({ plugin: 'model-autoswitch', key: 'policy' } as const, null as Policy | null)
+const dayAtom = atom({ plugin: 'model-autoswitch', key: 'day' } as const, emptyDay() as DayLedger)
+/** Onde os botões do painel gravam a política. */
+const scopeAtom = atom({ plugin: 'model-autoswitch', key: 'scope' } as const, 'global' as 'global' | 'project')
 
 const asTier = (v: unknown, fallback: Tier): Tier =>
   typeof v === 'string' && (TIERS as readonly string[]).includes(v) ? (v as Tier) : fallback
 const asMode = (v: unknown, fallback: Mode): Mode =>
   v === 'off' || v === 'dry-run' || v === 'auto' ? v : fallback
+const asPolicy = (v: unknown): Policy | undefined => (POLICIES as readonly unknown[]).includes(v) ? (v as Policy) : undefined
 const asNum = (v: unknown, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback
 
@@ -90,6 +108,11 @@ function readConfig(o: Readonly<Record<string, unknown>>): Config {
     extraRules: parseRules(o.extraRules),
     dedupeReads: o.dedupeReads === true,
     statusLine: o.statusLine !== false,
+    autoKeepwarm: asPolicy(o.autoKeepwarm) ?? d.autoKeepwarm,
+    keepwarmDailyUsd: asNum(o.keepwarmDailyUsd, 0),
+    keepwarmSessionUsd: asNum(o.keepwarmSessionUsd, 0),
+    coldGuard: o.coldGuard === 'off' || o.coldGuard === 'ask' ? o.coldGuard : 'warn',
+    coldGuardUsd: asNum(o.coldGuardUsd, d.coldGuardUsd ?? 1),
   }
 }
 
@@ -101,19 +124,27 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'autoswitch',
       description: 'Troca automática de modelo para reduzir custo',
-      argumentHint: '[on|off|dry-run|status]',
+      argumentHint: '[on|off|dry-run|status|live|cache|keepwarm <política>]',
     })
     await $.tool.register({
       name: 'autoswitch',
-      description: 'Mostra o status do model-autoswitch ou muda o modo (on, off, dry-run). Use quando o usuário pedir /autoswitch.',
+      description: 'Mostra o status do model-autoswitch ou muda o modo (on, off, dry-run); live abre o painel e cache mostra o estado do cache. Use quando o usuário pedir /autoswitch.',
       inputSchema: {
         type: 'object',
-        properties: { action: { type: 'string', enum: ['status', 'on', 'off', 'dry-run'] } },
+        properties: { action: { type: 'string', enum: ['status', 'on', 'off', 'dry-run', 'live', 'cache'] } },
       },
       isDeferred: false,
     })
-    return next(e)
+    const r = await next(e)
+    await startKeep($, base).catch(() => undefined)
+    return r
   })
+
+  on('session.end', async ($, e, next) => {
+    await onEnd($, e.reason, e.sessionId).catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
 
   // A troca vale por requisição: não toca no modelo da sessão nem no padrão salvo em settings.json.
   on('turn.step', async function* ($, e, next) {
@@ -123,6 +154,9 @@ export const register: Register = (on, options) => {
     let route: Tier | null = null
     let session: Tier | undefined
     let cacheWarm = e.index > 0
+    let pause: Pause | undefined
+    if (e.index === 0) pause = await onActivity($).catch(() => undefined)
+    const sentAt: number = pause?.sentAt ?? (await timeOf($))
     try {
       const cfg = await effective($, base)
       const model: string = await $.session.model()
@@ -131,7 +165,8 @@ export const register: Register = (on, options) => {
       const saved = state.route
       // Modelo diferente do da sessão, até na mesma família = fallback do motor ou skill com modelo próprio: respeitar.
       if (cfg.mode === 'auto' && saved && saved !== asked && plainId(e.model) === plainId(model)) route = saved
-      if (!cacheWarm) cacheWarm = isWarm(await $.session.usage(), state)
+      // Quente só por causa dos pings não conta: sem o plugin, esta requisição reescreveria o contexto.
+      if (!cacheWarm) cacheWarm = pause && pause.pings > 0 ? pause.sentAt < pause.naturalExpiry : isWarm(await $.session.usage(), state)
     } catch {
       route = null
     }
@@ -143,9 +178,12 @@ export const register: Register = (on, options) => {
       const usage = r.usage
       const isFirst = e.index === 0
       const routed = route !== null
-      await update($, stateAtom, s =>
-        addStep(normalizeState(s), { usage, used, session: session ?? used, baseline: base.baselineTier, cacheWarm, routed, isFirst }, prices),
-      )
+      const ttl = (await $.session.usage()).promptCache?.ttl
+      await update($, stateAtom, raw => {
+        const s = addStep(normalizeState(raw), { usage, used, session: session ?? used, baseline: base.baselineTier, cacheWarm, routed, isFirst }, prices)
+        return { ...s, caches: observeCache(s.caches, used, plainId(usage.model), usage, sentAt, ttl) }
+      })
+      if (pause) await creditPause($, pause, used, usage.cache_read_input_tokens, prices).catch(() => undefined)
       // Confirmada só quando a requisição roda com o modelo da rota; falha quando outro modelo respondeu.
       if (route !== null && (e.index === 0 || used !== route)) {
         const ok = used === route
@@ -174,13 +212,18 @@ export const register: Register = (on, options) => {
         await emit($, [{ at: Date.now(), type: 'SAVINGS_UPDATED', origin: 'usage', reason: 'fim do turno', metrics: { pluginUsd: saved, costUsd: after.costUsd } }])
       }
     }
-    return next(e)
+    const r = await next(e)
+    if (!e.agentId) await onIdle($, base, prices).catch(() => undefined)
+    return r
   }).catch(($, e, next) => next(e))
 
   // Compactação: o plugin só registra o que o motor reporta; não compacta sozinho.
   on('session.compact', async ($, e, next) => {
+    const r = await next(e)
+    if (e.agentId || e.trigger === 'precompute' || r.skip !== undefined) return r
     await emit($, [{ at: Date.now(), type: 'CONTEXT_COMPACTED', origin: 'compaction', reason: `compactação (${e.trigger})` }])
-    return next(e)
+    await onPrefixGone($, 'contexto compactado; aguardando a próxima resposta')
+    return r
   }).catch(($, e, next) => next(e))
 
   // Linha de status do terminal: compõe com a sua; sem o plugin ou com statusLine desligado, nada muda.
@@ -207,11 +250,12 @@ export const register: Register = (on, options) => {
     if (e.origin.kind !== 'plugin') {
       const cfg = await effective($, base)
       await update($, stateAtom, s => onManualSwitch(normalizeState(s), cfg))
+      await onModelChange($)
     }
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, e.args) }))
+  on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, prices, e.args, true) }))
 
   // Mesma ação por ferramenta: serve onde o app não roteia o slash command do plugin (ex.: Desktop).
   // Releitura completa e sem mudança vira referência, se a leitura anterior ainda está na conversa.
@@ -236,12 +280,28 @@ export const register: Register = (on, options) => {
 
   // Painel lateral: só lê o estado que o motor já grava; nada é calculado aqui nem vai ao contexto.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const cfg = await effective($, base)
-    const rows = panelRows(panelModel(normalizeState(await read($, stateAtom)), cfg.mode, cfg.baselineTier, await read($, eventsAtom)))
+    const now = await timeOf($)
+    const policy = (await read($, policyAtom)) ?? base.autoKeepwarm ?? 'off'
+    const scope = await read($, scopeAtom)
+    const model = panelModel(normalizeState(await read($, stateAtom)), cfg.mode, cfg.baselineTier, await read($, eventsAtom), { now, policy, prices, day: await read($, dayAtom) })
+    // Só o painel aberto se redesenha para a contagem regressiva: fechado, ninguém pede o próximo.
+    // Um só temporizador: cada redesenho substitui o anterior.
+    paneTimer?.cancel()
+    paneTimer = $.clock.after(PANE_REFRESH_MS, () => { paneTimer = null; $.ui.invalidate('ui.render') })
     return (
       <Box flexDirection="column">
-        {rows.map(r => <Text dimColor={r.dim}>{r.text}</Text>)}
+        {panelRows(model).map(r => <Text dimColor={r.dim}>{r.text}</Text>)}
+        <Text> </Text>
+        <Text>AUTOKEEPWARM: escolha a política ({scope === 'global' ? 'todas as sessões' : 'só este projeto'})</Text>
+        <Box flexDirection="row" gap={1}>
+          {POLICIES.map(p => (
+            <Button key={`keepwarm-${p}`} label={`${p === policy ? '● ' : ''}${POLICY_LABEL[p]}`} onPress={async () => { await setPolicy($, base, prices, p, await read($, scopeAtom)) }} />
+          ))}
+        </Box>
+        <Button key="keepwarm-scope" label={scope === 'global' ? 'aplicar só a este projeto' : 'aplicar a todas as sessões'} onPress={() => update($, scopeAtom, s => (s === 'global' ? 'project' : 'global'))} />
+        {scope === 'project' ? <Button key="keepwarm-inherit" label="usar a preferência global aqui" onPress={async () => { await setPolicy($, base, prices, null, 'project') }} /> : null}
       </Box>
     )
   })
@@ -249,7 +309,8 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__model-autoswitch__autoswitch' }, async ($, e) => {
     // Os argumentos vêm ao lado de `tool` no evento, não dentro de `input`.
     const { action } = e as { action?: unknown }
-    return { result: await runAutoswitch($, base, typeof action === 'string' ? action : 'status') }
+    // Autorizar gasto (política de cache) é só do usuário: pelo comando, pelo painel ou pela configuração.
+    return { result: await runAutoswitch($, base, prices, typeof action === 'string' ? action : 'status', false) }
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -264,6 +325,7 @@ export const register: Register = (on, options) => {
     }
 
     try {
+      await recall($).catch(() => undefined)
       const model = await $.session.model()
       const session = tierOf(model)
       // O plugin nunca muda o modelo da sessão: se mudou, foi o usuário (/model, seletor, configuração).
@@ -291,13 +353,15 @@ export const register: Register = (on, options) => {
       }
 
       const current = session && cfg.mode === 'auto' ? (state.route ?? session) : session
+      const now = await timeOf($)
       const d = decide(
         {
           prompt: e.text,
           currentTier: current,
           sessionTier: session,
           contextTokens: usage.context.tokens ?? 0,
-          cacheWarm: isWarm(usage, state),
+          cacheWarm: isWarm(usage, state) || (current !== undefined && cacheStatus(state.caches[current], now) === 'warm'),
+          warm: Object.fromEntries(TIERS.map(t => [t, warmTokens(state.caches, t, now, t === session ? plainId(model) : undefined)])),
           cacheTtl: usage.promptCache?.ttl,
           classified,
           classifierFailed,
@@ -308,6 +372,8 @@ export const register: Register = (on, options) => {
       )
 
       const didSwitch = d.shouldSwitch
+      const held = await guardColdSend($, cfg, state, usage, didSwitch ? d.target : undefined, now, prices, ATTENDED.includes(e.origin.kind)).catch(() => undefined)
+      if (held) return { drop: held }
       if (didSwitch) {
         $.ui.toast(`autoswitch: ${current ?? '?'} → ${d.target} (${d.reason})`)
       } else if (d.wouldSwitch) {
@@ -353,15 +419,6 @@ async function inConversation($: any, toolUseId: string): Promise<boolean> {
   }
 }
 
-/** Configuração em vigor: o modo escolhido em /autoswitch vale sobre o da configuração. */
-async function effective($: any, base: Config): Promise<Config> {
-  const override = await read($, modeAtom)
-  return override ? { ...base, mode: override } : base
-}
-
-/** Id sem o sufixo de janela (`claude-opus-4-6[1m]`). */
-const plainId = (id: string): string => id.replace(/\[.*\]$/, '')
-
 /** Prompt no meio do turno: pode tirar a tarefa de um modelo leve demais, nunca o contrário. */
 async function upgradeMidTurn($: any, text: string, cfg: Config): Promise<void> {
   const session = tierOf(await $.session.model())
@@ -392,11 +449,38 @@ async function classify($: any, text: string): Promise<Complexity | undefined> {
 /** Id do painel lateral; um painel por id. */
 const PANE = 'autoswitch-live'
 
-/** Registra só o que foi observado; nunca texto de prompt. */
-const emit = ($: any, evs: LiveEvent[]) =>
-  evs.length ? update($, eventsAtom, list => evs.reduce((l, ev) => appendEvent(l, ev), list)) : undefined
+const PANE_REFRESH_MS = 30_000
+let paneTimer: { cancel: () => void } | null = null
+const POLICY_LABEL: Record<Policy, string> = { off: 'Desligado', adaptive: 'Adaptativo (recomendado)', economic: 'Econômico', continuity: 'Continuidade' }
+/** Quem pode responder a uma pergunta; o resto segue sem ela. */
+const ATTENDED = ['composer', 'bridge']
 
-async function runAutoswitch($: any, base: Config, args: string): Promise<string> {
+async function contextView($: any, base: Config, prices: PriceTable): Promise<string> {
+  const s = normalizeState(await read($, stateAtom))
+  const b = await $.session.usage({ breakdown: 'summary' }).then((u: any) => u.context.breakdown, () => undefined)
+  return `${contextText(s, await effective($, base))}\n${healthText(b, s.last?.tier, prices)}`
+}
+
+/** Aviso ou pergunta antes de reescrever um cache expirado. Devolve o motivo só quando a pessoa escolheu não enviar. */
+async function guardColdSend($: any, cfg: Config, state: State, usage: any, target: Tier | undefined, now: number, prices: PriceTable, attended: boolean): Promise<string | undefined> {
+  const tier = state.last?.tier
+  if (cfg.coldGuard === 'off' || !tier || usage.promptCache?.isWarm) return undefined
+  const entry = state.caches[tier]
+  const cold = coldSend(entry, usage.promptCache?.recacheTokens ?? entry?.tokens ?? 0, tier, target, now, cfg.coldGuardUsd ?? 1, prices)
+  if (!cold || (await hasRival($))) return undefined
+  const price = `US$ ${cold.rewriteUsd.toFixed(2)}`
+  await emit($, [{ at: now, type: 'COLD_SEND', origin: 'cache', reason: cold.advice, tier: target ?? tier, metrics: { usd: cold.rewriteUsd } }])
+  const text = `cache expirado: este envio reescreve o contexto por cerca de ${price} de lista (quente: US$ ${cold.warmUsd.toFixed(2)}); ${cold.advice}`
+  if (cfg.coldGuard === 'ask' && attended) {
+    const stay = 'Não enviar'
+    const answer = await $.ui.ask(`${text}. Enviar?`, { header: 'Cache', options: [`Enviar (${price})`, stay] }).catch(() => null)
+    return answer === stay ? 'autoswitch: não enviado. Mande de novo quando quiser, ou use /clear para começar sem esse contexto.' : undefined
+  }
+  $.ui.toast(`autoswitch: ${text}${(await read($, policyAtom)) === 'off' ? '. /autoswitch keepwarm adaptive evita parte desses casos' : ''}`)
+  return undefined
+}
+
+async function runAutoswitch($: any, base: Config, prices: PriceTable, args: string, byUser: boolean): Promise<string> {
   const arg = args.trim().toLowerCase()
   // Visões só de leitura: não mudam o modo nem gravam nada.
   const views: Record<string, () => Promise<string>> = {
@@ -404,14 +488,28 @@ async function runAutoswitch($: any, base: Config, args: string): Promise<string
     estatisticas: async () => statsText(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom)),
     history: async () => historyText(await read($, eventsAtom)),
     historico: async () => historyText(await read($, eventsAtom)),
-    context: async () => contextText(normalizeState(await read($, stateAtom)), await effective($, base)),
-    contexto: async () => contextText(normalizeState(await read($, stateAtom)), await effective($, base)),
+    context: async () => contextView($, base, prices),
+    contexto: async () => contextView($, base, prices),
     config: async () => configText(await effective($, base)),
     configuracao: async () => configText(await effective($, base)),
     report: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
     relatorio: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
   }
   if (views[arg]) return views[arg]()
+  const s0 = normalizeState(await read($, stateAtom))
+  const policy = (await read($, policyAtom)) ?? base.autoKeepwarm ?? 'off'
+  if (arg === 'cache' || arg === 'keepwarm') {
+    return keepText(s0, policy, await read($, dayAtom), await timeOf($), prices) + ((await hasRival($)) ? '\noutro plugin de keepwarm está ativo: o deste fica parado para não pagar em dobro' : '')
+  }
+  const [word, name, where] = arg.split(/\s+/)
+  if (word === 'keepwarm') {
+    if (!byUser) return 'a política do AutoKeepwarm gasta tokens e só o usuário a muda: /autoswitch keepwarm <política> ou os botões do painel.'
+    const project = where === 'projeto' || where === 'project'
+    const wanted = name === 'herdar' || name === 'inherit' ? null : asPolicy(name)
+    if (wanted === undefined || (where && !project) || (wanted === null && !project)) return `use: /autoswitch keepwarm <${POLICIES.join('|')}> [projeto], ou keepwarm herdar projeto. Nada mudou.`
+    const now = await setPolicy($, base, prices, wanted, project ? 'project' : 'global')
+    return `AutoKeepwarm: ${now}${project ? ' neste projeto' : ''}.${now === 'off' ? '' : ' Daqui em diante é automático.'}${now === 'off' && wanted !== 'off' && wanted !== null ? ' O plugin está em off: ligue o modo dry-run ou on para valer.' : ''}`
+  }
   if (arg === 'live' || arg === 'painel') {
     await $.ui.open({ id: PANE, title: 'Autoswitch' })
     return 'Painel Autoswitch aberto ao lado da conversa.'
@@ -421,6 +519,7 @@ async function runAutoswitch($: any, base: Config, args: string): Promise<string
   else if (arg === 'dry-run' || arg === 'dry') await update($, modeAtom, () => 'dry-run')
 
   const cfg = await effective($, base)
+  if (['on', 'auto', 'off', 'dry-run', 'dry'].includes(arg)) await refresh($, base, prices).catch(() => undefined)
   // Fora do auto não há rota: religar depois começa do modelo da sessão.
   if (cfg.mode !== 'auto') {
     await update($, stateAtom, s => ({ ...normalizeState(s), route: null, resume: null }))

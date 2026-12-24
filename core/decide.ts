@@ -1,4 +1,5 @@
 import { DEFAULT_PRICES, expectedSaving, type PriceTable } from './pricing'
+import { switchKind } from './cache'
 import { isContinuation, isRework, matchRules, tierForComplexity } from './rules'
 import { TIERS, type Config, type Decision, type Input, type State, type Tier } from './types'
 
@@ -20,6 +21,7 @@ const keep = (target: Tier, reason: string): Decision => ({
   reason,
   source: 'none',
   estSavingUsd: 0,
+  cache: 'RETAIN',
 })
 
 /**
@@ -101,6 +103,8 @@ export function decide(
   }
 
   // 5. custo: descer precisa dar lucro contando a reescrita do cache; subir além do usuário, só com contexto pequeno
+  const targetWarm = input.warm?.[target] ?? 0
+  const kind = switchKind(true, targetWarm, input.contextTokens)
   const saving = expectedSaving(
     current,
     target,
@@ -110,10 +114,11 @@ export function decide(
       cacheTtl: input.cacheTtl ?? '5m',
       // Consulta rápida: vale por um prompt, depois a tarefa volta ao modelo dela.
       turns: target === 'haiku' ? 1 : cfg.expectedTurns,
+      targetWarm,
     },
     prices,
   )
-  const big = input.cacheWarm && input.contextTokens > cfg.contextLimit
+  const big = input.cacheWarm && input.contextTokens > cfg.contextLimit && kind === 'COLD_SWITCH'
   if (!strong && !protectsQuality && (goingUp ? big : saving <= 0)) {
     return { ...keep(current, `context ${Math.round(input.contextTokens / 1000)}k ${input.cacheWarm ? 'warm' : 'cold'}: switch not worth it`), source }
   }
@@ -127,6 +132,7 @@ export function decide(
     reason: why,
     source,
     estSavingUsd: saving,
+    cache: kind,
   }
 }
 

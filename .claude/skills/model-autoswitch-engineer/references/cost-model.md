@@ -23,6 +23,10 @@ No uso real medido, o contexto mediano passa de 250 mil tokens e 98% das requisi
 - `classifierUsd`: diferença de `$.session.usage().cost.usd` em volta da chamada.
 - Efeito do plugin = `sessionUsd − costUsd − classifierUsd`.
 
+## Manutenção de cache
+
+`keepNetUsd = avoidedUsd − usd dos pings`, parcela separada do efeito do roteamento. A reescrita evitada só conta com ping aceito, retomada depois do prazo original e leitura confirmada na resposta. Se o cache só está quente pelos pings, `addStep` trata a requisição como fria: sem isso a economia contaria duas vezes.
+
 ## Não entra na conta
 
 Subagentes, preço negociado, taxa por assento, regiões com acréscimo, modo rápido, tokens a mais ou a menos que outro modelo gastaria e retrabalho causado por resposta pior.

@@ -19,7 +19,8 @@ export function statsText(s: State, cfg: Config, events: readonly LiveEvent[]): 
     `trocas recomendadas e não feitas: ${count('MODEL_RECOMMENDED')}`,
     `retidas: ${count('MODEL_RETAINED')} · proteção de cache: ${count('CACHE_PROTECTED')} · trocas confirmadas: ${count('MODEL_SWITCH_CONFIRMED')} · falhas: ${count('MODEL_SWITCH_FAILED')}`,
     `escolhas suas (troca manual): ${count('MANUAL_OVERRIDE')} · compactações vistas: ${count('CONTEXT_COMPACTED')}`,
-    `custo real: ${usd(s.costUsd)} + classificador ${usd(s.classifierUsd)}`,
+    `custo real: ${usd(s.costUsd)} + classificador ${usd(s.classifierUsd)} + manutenção de cache ${usd(s.keep.usd)} (evitou ${usd(s.keep.avoidedUsd)})`,
+    `trocas com cache reaproveitado: ${s.warmSwitches} · com reescrita: ${s.coldSwitches}`,
     `efeito do plugin: ${usd(pluginSavedUsd(s))} · contra ${cfg.baselineTier} fixo: ${usd(savedUsd(s))}`,
     'preço de lista sobre tokens reais; não é fatura',
   ].join('\n')
@@ -59,6 +60,8 @@ export function configText(cfg: Config): string {
     `releituras deduplicadas: ${cfg.dedupeReads ? 'ligado' : 'desligado'}`,
     `linha de status: ${cfg.statusLine === false ? 'desligada' : 'ligada'}`,
     `regras extras: ${cfg.extraRules.length}`,
+    `AutoKeepwarm (opção; o painel e o comando valem sobre ela): ${cfg.autoKeepwarm ?? 'off'}`,
+    `aviso de envio a frio: ${cfg.coldGuard ?? 'warn'} a partir de US$ ${cfg.coldGuardUsd ?? 1}`,
     'mude com /autoswitch on, off ou dry-run; as demais opções são do plugin (userConfig).',
   ].join('\n')
 }

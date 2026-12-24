@@ -16,7 +16,10 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 | Preços e economia esperada de uma troca | `core/pricing.ts` |
 | Medição e contrafactual | `core/cost.ts` |
 | Estado e configuração | `core/types.ts` (espelhar em `types/index.d.ts` e `plugin.json`) |
-| Adaptador do Claude Code | `hooks/register.tsxx` |
+| Adaptador do Claude Code | `hooks/register.tsx`, com `hooks/state.ts` |
+| Cache: registro por modelo, políticas, orçamento, envio a frio | `core/cache.ts` |
+| AutoKeepwarm: pausas, ping, livro do dia | `hooks/keepwarm.ts` |
+| Composição do contexto | `core/health.ts` |
 | Avaliação | `eval/` |
 
 `core/` não importa `claude-code` nem usa `$`. Novo fornecedor é novo adaptador, não `if` no core.
@@ -25,6 +28,7 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 
 - Regras, classificador, política: `references/routing-policy.md`
 - Preço, cache, "quanto economizou": `references/cost-model.md`
+- Cache, AutoKeepwarm, preaquecer, compactar: `references/cache-policy.md`
 - Medir ou comparar: `references/evaluation.md`
 - Hooks, troca de modelo, Codex: `references/platform-capabilities.md`
 - Estado conhecido, problemas e roadmap: `docs/auditoria-*.md`, o mais recente
@@ -43,10 +47,18 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 ```bash
 claude plugin validate . && claude plugin test .
 node eval/replay.mjs --days 30 --policy "antes=/caminho/do/core/antigo"
+node eval/cache.mjs --from 30        # e --to 30, o período fora da amostra
 node eval/classifier.mjs
 ```
 
-O replay é local e grátis. O `classifier.mjs` gasta tokens (frações de centavo).
+Os replays são locais e grátis. O `classifier.mjs` gasta tokens (frações de centavo).
+
+## Regras permanentes
+
+- **Autossuficiente.** O plugin não exige nem chama outro plugin, skill, agente, processo ou serviço, e não baixa código. Projeto externo é referência: analisar, conferir a licença, adaptar só o mecanismo necessário, registrar em `THIRD_PARTY_NOTICES.md` e testar por conta própria. Detectar outro plugin só para não agir em dobro é permitido.
+- **Nunca gastar mais tokens tentando economizar do que a economia produzida.** Gasto automático nasce desligado, tem teto e só se credita com leitura de cache comprovada.
+- **Nenhuma troca automática ignora o efeito sobre o cache**, e nenhuma proteção de cache impede uma subida necessária.
+- Só APIs provadas da plataforma. Sem suporte, documentar; não simular.
 
 ## Invariantes
 
@@ -63,6 +75,8 @@ Cada uma tem teste; mudar qualquer uma exige evidência e registro.
 - Subagentes, fallback do motor e modelos fora das faixas (Fable) não são tocados.
 - `dry-run` é o padrão e não altera requisição nenhuma.
 - Log e estado não guardam texto de prompt.
+- Só o usuário autoriza gasto de manutenção: comando, painel ou configuração. A ferramenta que o modelo chama não pode.
+- Nenhum ping durante um turno, depois do fim da sessão, com o modo `off` ou logo após uma falha.
 
 ## Ao afirmar economia
 

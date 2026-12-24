@@ -6,12 +6,13 @@ export const EVENT_TYPES = [
   'MODEL_RECOMMENDED', 'MODEL_SWITCH_REQUESTED', 'MODEL_SWITCH_CONFIRMED', 'MODEL_SWITCH_FAILED', 'MODEL_RETAINED',
   'MANUAL_OVERRIDE', 'CACHE_PROTECTED', 'CONTEXT_WARNING', 'CONTEXT_COMPACTED',
   'CLASSIFICATION_COMPLETED', 'SAVINGS_UPDATED',
+  'CACHE_PING', 'CACHE_PING_SKIPPED', 'CACHE_PING_FAILED', 'CACHE_RECOVERED', 'CACHE_POLICY', 'COLD_SEND',
 ] as const
 // SESSION_CHECKPOINT e SESSION_RESTORED ficam de fora: o plugin ainda não cria nem restaura checkpoints.
 export type EventType = (typeof EVENT_TYPES)[number]
 
 /** Origem da informação: quem observou o fato. */
-export type Origin = 'decision' | 'request' | 'user' | 'classifier' | 'compaction' | 'usage'
+export type Origin = 'decision' | 'request' | 'user' | 'classifier' | 'compaction' | 'usage' | 'cache'
 
 export type LiveEvent = {
   at: number

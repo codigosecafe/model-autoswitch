@@ -16,6 +16,15 @@ Conferido em 2026-12-23 com Claude Code 2.1.354 e codex-cli 0.166.0. Reverificar
 | Argumentos em `tool.call` | ao lado de `tool` (`e.action`), **não** em `e.input` | teste de hook |
 | Troca de modelo invalida todo o cache | sim, cache é por modelo | [prompt-caching](https://code.claude.com/docs/en/prompt-caching.md) |
 
+| `$.model.fork` com rota ativa | usa o modelo **da sessão** e reescreve tudo; nunca usar para aquecer a rota | sonda real |
+| `$.model.complete({ from: {}, model })` | lê e renova o cache do modelo pedido; `expiresAt` do motor não anda; `maxTokens` 32 volta vazio, 64 funciona | sonda real |
+| `$.store` com `ifVersion` | escrita condicional entre sessões | sonda real, 40 de 40 |
+| `$.session.usage({ breakdown: 'summary' })` | composição do contexto, contagem local | tipos |
+| Atom importado de outro arquivo | o validador recusa: declarar em cada arquivo que lê, com o mesmo valor inicial | `plugin validate` |
+| `classic.SessionStart` | pode ser pulado: um plugin interno do Claude Code roda antes e passa o evento adiante. Não depender dele | sessão real, aviso no stderr |
+| `$.state` após `--resume` | volta vazio | sessão real |
+| `$` em função aninhada | o módulo não carrega; só função no topo do arquivo | `plugin validate` |
+
 Consequências: a linha de modelo do app segue mostrando o da sessão, por isso o status do plugin mostra a rota. `e.model` diferente do modelo da sessão indica fallback do motor ou skill com modelo próprio: não mexer.
 
 Não verificado: modelo bloqueado por `availableModels` na rota (o plugin volta ao da sessão se o turno terminar em erro, mas aquele turno se perde) e comportamento em Bedrock, Vertex e Foundry, onde `haiku` ainda é o 4.5.

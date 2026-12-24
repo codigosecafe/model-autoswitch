@@ -89,12 +89,13 @@ const isHard = text => matchRules(text, [])?.tier === 'opus'
 // ---- simulação: cada modelo tem seu próprio cache, que vive 1h (TTL observado nos transcripts)
 function simulate(session, pick) {
   const cache = {}
-  let usd = 0, switches = 0, prev, prevTier, ctx = 0, last = 0
+  let usd = 0, switches = 0, reused = 0, prev, prevTier, ctx = 0, last = 0
   const by = { haiku: 0, sonnet: 0, opus: 0 }
   let hard = 0, hardOk = 0
   for (const turn of session.turns) {
-    const tier = pick(turn, ctx, last ? (turn.at - last) / 1000 : Infinity)
-    if (prevTier && tier !== prevTier) switches++
+    const warm = Object.fromEntries(TIERS.map(k => [k, cache[k] && turn.at - cache[k].at < 3600e3 ? cache[k].n : 0]))
+    const tier = pick(turn, ctx, last ? (turn.at - last) / 1000 : Infinity, warm)
+    if (prevTier && tier !== prevTier) { switches++; if (warm[tier] >= 0.5 * ctx) reused++ }
     prevTier = tier
     if (isHard(turn.text)) { hard++; if (tier === 'opus') hardOk++ }
     for (const s of turn.steps) {
@@ -111,7 +112,7 @@ function simulate(session, pick) {
       last = s.at
     }
   }
-  return { usd, switches, by, hard, hardOk }
+  return { usd, switches, reused, by, hard, hardOk }
 }
 
 async function policyArm({ dir, ttl }) {
@@ -120,8 +121,8 @@ async function policyArm({ dir, ttl }) {
   return session => {
     let state = core.initialState()
     let cur = session.first
-    return simulate(session, (turn, ctx, gap) => {
-      const d = core.decide({ prompt: turn.text, currentTier: cur, sessionTier: session.first, contextTokens: ctx, cacheWarm: gap < ttl, cacheTtl: '1h' }, cfg, state)
+    return simulate(session, (turn, ctx, gap, warm) => {
+      const d = core.decide({ prompt: turn.text, currentTier: cur, sessionTier: session.first, contextTokens: ctx, cacheWarm: gap < ttl, cacheTtl: '1h', warm }, cfg, state)
       state = core.afterPrompt(state, turn.text, d, d.shouldSwitch)
       if (d.shouldSwitch) cur = d.target
       return cur
@@ -151,5 +152,5 @@ for (const [name, run] of Object.entries(arms)) {
   const by = TIERS.map(t => `${t} ${((100 * r.reduce((a, x) => a + x.by[t], 0)) / steps.length).toFixed(0)}%`).join(', ')
   const hard = r.reduce((a, x) => a + x.hard, 0)
   const ok = r.reduce((a, x) => a + x.hardOk, 0)
-  console.log(`  ${name.padEnd(34)} US$ ${usd.toFixed(2).padStart(9)}  ${(100 * (usd / base - 1)).toFixed(1).padStart(6)}%  trocas ${String(r.reduce((a, x) => a + x.switches, 0)).padStart(4)}  difíceis em opus ${ok}/${hard}  ${by}`)
+  console.log(`  ${name.padEnd(34)} US$ ${usd.toFixed(2).padStart(9)}  ${(100 * (usd / base - 1)).toFixed(1).padStart(6)}%  trocas ${String(r.reduce((a, x) => a + x.switches, 0)).padStart(4)}  (${r.reduce((a, x) => a + x.reused, 0)} com cache)  difíceis em opus ${ok}/${hard}  ${by}`)
 }

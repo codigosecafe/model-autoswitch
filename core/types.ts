@@ -1,4 +1,5 @@
 // Núcleo agnóstico de agente: nada aqui importa 'claude-code' nem usa `$`.
+import type { CacheRegistry, Policy, Strategy, SwitchKind } from './cache'
 
 export type Tier = 'haiku' | 'sonnet' | 'opus'
 export const TIERS: readonly Tier[] = ['haiku', 'sonnet', 'opus']
@@ -39,6 +40,39 @@ export type Config = {
   dedupeReads?: boolean
   /** Liga a linha de status do plugin no terminal, composta com a sua. */
   statusLine?: boolean
+  /** Manutenção automática do cache em pausas. Desligada até o usuário escolher uma política. */
+  autoKeepwarm?: Policy
+  /** Tetos de manutenção em US$ de lista; 0 = calculado pelo plugin. */
+  keepwarmDailyUsd?: number
+  keepwarmSessionUsd?: number
+  /** Antes de um envio que reescreve o cache expirado: nada, aviso ou pergunta. */
+  coldGuard?: 'off' | 'warn' | 'ask'
+  /** Reescrita mínima, em US$ de lista, para o aviso ou a pergunta. */
+  coldGuardUsd?: number
+}
+
+/** Situação da manutenção do cache nesta sessão. */
+export type KeepState = {
+  pings: number
+  /** Pings que o motor avaliou e não mandou. */
+  skipped: number
+  tokens: number
+  usd: number
+  /** Reescritas evitadas, só com retomada quente comprovada. */
+  avoidedUsd: number
+  pauseUsd: number
+  pausePings: number
+  /** Fim da última atividade da conversa; 0 = nunca. */
+  idleSince: number
+  /** Quando o cache teria expirado sem pings. */
+  naturalExpiry: number
+  lastPing: { usd: number; tokens: number } | null
+  /** Próxima avaliação; null sem nenhuma marcada. */
+  nextAt: number | null
+  strategy: Strategy
+  reason: string
+  pingUsd: number | null
+  budgetLeft: number | null
 }
 
 export type State = {
@@ -69,6 +103,12 @@ export type State = {
   window: number | null
   /** Modelo que o motor recomendou no último prompt, quando difere do ativo (dry-run ou troca não feita). */
   recommended: Tier | null
+  /** Cache observado por modelo nesta conversa. */
+  caches: CacheRegistry
+  keep: KeepState
+  /** Trocas cuja primeira requisição leu (ou reescreveu) o cache do destino. */
+  warmSwitches: number
+  coldSwitches: number
 }
 
 export type Input = {
@@ -80,6 +120,8 @@ export type Input = {
   contextTokens: number
   cacheWarm: boolean
   cacheTtl?: '5m' | '1h'
+  /** Tokens que cada modelo ainda leria do próprio cache. */
+  warm?: Partial<Record<Tier, number>>
   classified?: Complexity
   /** O classificador foi chamado e não respondeu: sem evidência, não troca. */
   classifierFailed?: boolean
@@ -96,6 +138,8 @@ export type Decision = {
   reason: string
   source: 'rule' | 'classifier' | 'default' | 'none'
   estSavingUsd: number
+  /** Como a troca encontra o cache do destino. */
+  cache?: SwitchKind
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -111,7 +155,17 @@ export const DEFAULT_CONFIG: Config = {
   haikuMaxContext: 150_000,
   useClassifier: true,
   extraRules: [],
+  autoKeepwarm: 'off',
+  keepwarmDailyUsd: 0,
+  keepwarmSessionUsd: 0,
+  coldGuard: 'warn',
+  coldGuardUsd: 1,
 }
+
+export const initialKeep = (): KeepState => ({
+  pings: 0, skipped: 0, tokens: 0, usd: 0, avoidedUsd: 0, pauseUsd: 0, pausePings: 0, idleSince: 0, naturalExpiry: 0,
+  lastPing: null, nextAt: null, strategy: 'KEEP', reason: 'aguardando a primeira resposta', pingUsd: null, budgetLeft: null,
+})
 
 export const initialState = (): State => ({
   promptsSinceSwitch: 99,
@@ -131,12 +185,16 @@ export const initialState = (): State => ({
   last: null,
   window: null,
   recommended: null,
+  caches: {},
+  keep: initialKeep(),
+  warmSwitches: 0,
+  coldSwitches: 0,
 })
 
 /** Estado salvo por uma versão anterior pode não ter os campos novos: completa com os iniciais. */
 export const normalizeState = (raw: Partial<State> | undefined): State => {
   const d = initialState()
-  const s = { ...d, ...raw, turnsByTier: { ...d.turnsByTier, ...(raw?.turnsByTier ?? {}) } }
+  const s = { ...d, ...raw, turnsByTier: { ...d.turnsByTier, ...(raw?.turnsByTier ?? {}) }, keep: { ...d.keep, ...(raw?.keep ?? {}) } }
   // Sessão medida por versão anterior: sem o contrafactual, assume efeito zero até aqui.
   if (raw && raw.sessionUsd === undefined) s.sessionUsd = s.costUsd
   return s

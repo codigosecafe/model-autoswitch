@@ -47,14 +47,42 @@ Reinicie o Claude Code depois. Para confirmar a versão, veja `version` em `~/.c
 /autoswitch live       # abre o painel ao lado da conversa (Desktop; no terminal, em tela cheia e com 110 colunas)
 /autoswitch stats      # resumo: trocas, recomendações, retenções, custo e economia
 /autoswitch history    # últimos eventos MODEL_* da sessão (até 20)
-/autoswitch context    # última requisição, fração da janela, cache lido e limite
+/autoswitch context    # última requisição, cache lido e o que ocupa o contexto (memória, skills, MCPs)
 /autoswitch config     # configuração efetiva, sem alterar nada
 /autoswitch report     # relatório em Markdown para copiar (não grava arquivo)
 ```
 
 A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AUTO | Opus → Haiku | CTX 24% | CACHE 92% | SAVE ~68%`. A opção `statusLine` desliga. Ela não aparece no Desktop, que só tem o painel. A economia é a estimativa de lista contra manter o modelo da sessão; `n/d` quer dizer que ainda não há medida.
 
-O painel mostra o modelo ativo, a decisão, o efeito medido e as últimas decisões. Ele só lê o estado que o motor já grava: não gasta tokens e não entra no contexto. Não verificado ao vivo nesta versão; ver a skill.
+O painel mostra o modelo ativo, a decisão, o efeito medido, o cache de cada modelo e as últimas decisões, e tem os botões da política do AutoKeepwarm. Ele só lê o estado que o motor já grava: não gasta tokens e não entra no contexto. Não verificado ao vivo nesta versão; ver a skill.
+
+## Cache Intelligence
+
+O cache da conversa expira depois de um tempo parado (1 h ou 5 min), e o envio seguinte reescreve o contexto inteiro. O plugin acompanha o cache de cada modelo e age em três pontos:
+
+- **Troca de modelo:** se o destino ainda está em cache, a volta sai barata, e a decisão conta com isso.
+- **Envio a frio:** avisa quanto custa antes de reescrever um contexto grande. Com `coldGuard: ask`, pergunta.
+- **AutoKeepwarm:** numa pausa, manda uma mensagem mínima que renova o cache, só quando a economia esperada paga a mensagem.
+
+O AutoKeepwarm **gasta tokens e começa desligado**. Autorize uma vez, pelo painel ou por comando, e ele cuida do resto (intervalo, quantidade, orçamento e hora de parar):
+
+```
+/autoswitch keepwarm adaptive            # recomendado; vale para todas as sessões
+/autoswitch keepwarm economic projeto    # só neste projeto
+/autoswitch keepwarm herdar projeto      # volta a usar a preferência global
+/autoswitch keepwarm off
+/autoswitch cache                        # estado, próxima ação, custo e economia
+```
+
+| Política | Quando usar |
+| --- | --- |
+| `economic` | só pinga quando um único ping se paga; uma sessão por vez |
+| `adaptive` | equilibra custo e chance de retomada; até duas sessões |
+| `continuity` | aceita gastar mais para retomar quente; até quatro sessões |
+
+Ele nunca age durante um turno, para no fim da sessão, no limite do orçamento, perto do limite do plano ou depois de uma falha, e se cala se outro plugin já faz isso. Funciona também em `dry-run`; com o modo `off`, para tudo.
+
+O ganho estimado é modesto: 1% a 6% do custo de lista com cache de 1 h, no uso medido. Veja [a auditoria](docs/auditoria-2026-12-23-cache.md).
 
 ## Economia medida
 
@@ -81,6 +109,10 @@ São preços de lista aplicados aos tokens que a API reporta, então a fatura po
 | `haikuMaxContext` | `150000` | acima disso o piso é o Sonnet |
 | `useClassifier` | `true` | usar o Haiku nos casos em dúvida |
 | `extraRules` | vazio | uma por linha, `modelo[!]: regex` (`!` = regra forte) |
+| `autoKeepwarm` | `off` | política inicial: `off`, `adaptive`, `economic` ou `continuity`; o painel e o comando valem sobre ela |
+| `keepwarmDailyUsd` / `keepwarmSessionUsd` | `0` | tetos do AutoKeepwarm em preço de lista; `0` calcula pelo seu uso |
+| `coldGuard` | `warn` | envio com cache expirado: `off`, `warn` ou `ask` |
+| `coldGuardUsd` | `1` | reescrita mínima, em US$, para avisar |
 | `prices` | tabela padrão | JSON opcional com preços em US$ por milhão |
 
 Exemplo de `extraRules`:
@@ -94,6 +126,7 @@ opus!: \bprod(uction)? incident\b
 
 - `core/`: lógica de decisão pura (regras, preços, histerese), sem dependência do Claude. É o que um futuro adaptador reaproveita.
 - `hooks/` e `.claude-plugin/`: adaptador do Claude Code.
+- `THIRD_PARTY_NOTICES.md`: origem e licença dos mecanismos adaptados. O plugin funciona sozinho, sem exigir outro.
 - `eval/`: conjunto sintético de roteamento, replay local de custo e medição do classificador.
 - `adapters/codex/`: não implementado; o README explica o que o Codex permite hoje.
 - `.claude/skills/model-autoswitch-engineer/`: skill para quem evolui este repositório.
@@ -122,5 +155,7 @@ Claude Code plugin that switches the model (haiku, sonnet, opus) per prompt to c
 ```
 
 **Use:** `/autoswitch status | dry-run | on | off`. Options are listed in the table above and appear in `/config` as `model-autoswitch.*`.
+
+**Cache:** the plugin tracks each model's prompt cache, warns before a costly cold resend, and can keep the cache warm during pauses (`/autoswitch keepwarm adaptive`). Keep-warm spends tokens, so it is **off until you allow it**.
 
 **Limits:** measured savings use list prices on the tokens the API reports (your invoice may differ), the per-switch figure is an estimate; only the main session model is switched; the `core/` folder is agent-agnostic so a Codex adapter can reuse it later.
