@@ -8,6 +8,12 @@
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
+    "dedupeReads": {
+      "type": "boolean",
+      "title": "Deduplicar releituras",
+      "description": "Experimental. Uma releitura de arquivo sem mudanças vira uma referência curta, se a leitura anterior ainda estiver na conversa.",
+      "default": false
+    },
     "mode": {
       "type": "string",
       "title": "Modo",

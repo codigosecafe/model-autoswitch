@@ -90,3 +90,44 @@ O roteamento adaptativo ficou fora de propósito: sem medida de qualidade ele ap
 ## Reverter
 
 `mode: off` ou `dry-run` desliga o efeito na hora. As opções existentes continuam valendo e o estado antigo é completado ao carregar. A mudança está só no diretório de trabalho; depois de commitada, sai com um `git revert`.
+
+## Consumo e desperdício (30 dias, `node eval/waste.mjs --days 30`)
+
+Medido nos transcripts locais, sem chamadas à API. Preço de lista, escrita de 1 h. Não é fatura.
+
+| Fonte | Participação do custo | Controlável? |
+| --- | --- | --- |
+| Leitura de cache (o contexto carregado a cada pedido) | 47% | parcial: depende do tamanho do contexto |
+| Escrita por crescimento normal | 23% | parcial |
+| Retomada após mais de 1 h (reescrita fria) | 11% | parcial: aviso antes de expirar |
+| Primeira requisição da sessão | 4% | parcial: MCPs, skills e CLAUDE.md |
+| Saída | 13% | parcial: `effort` |
+| Possível invalidação de cache | 1,2% | sim, se for bug |
+| Troca de modelo | 0,2% | sim, mas já é pequeno |
+| Subagentes (fora da conta acima) | US$ 255 | parcial |
+
+- Pedidos da conversa principal: 25.226 em 154 sessões; contexto médio de 266 mil tokens; 99% acima de 100 mil.
+- **Compactação nativa já existe:** 249 eventos na conversa principal (automáticos e manuais), mediana de 368 mil para 51 mil tokens. Um motor próprio precisa superar isso.
+- **Releituras:** 1.398 releituras do mesmo arquivo na mesma sessão, cerca de 71% dos bytes lidos. Cada leitura repetida fica no contexto e é lida de novo a cada pedido seguinte. Hipótese de maior alavanca, ainda não medida em custo.
+- **Resultados de ferramenta:** Bash 41% do texto, Read 21%, consultas ao Amplitude e ao Jira menores. Imagens de Read e navegador somam 1.298 e ficam fora da conta de bytes.
+- **Reconciliação com `eval/replay.mjs`:** o replay reporta 16.556 pedidos e 2.125 prompts porque descarta sessões que usam Fable, por ser uma régua de modelos de 3 níveis. Essas sessões somam cerca de 8.700 pedidos. A estimativa de política vale para o subconjunto sem Fable, não para o total.
+
+## Decisões de contexto (pendentes)
+
+- Nenhum motor de compactação próprio foi construído. A compactação nativa e a leitura de cache dominam, e o ganho líquido de uma compactação antecipada não foi medido.
+- Aviso de retomada fria e deduplicação de releituras são candidatos. Só valem se o custo de teste compensar, e exigem autorização antes de tocar em ferramentas ou mensagens.
+
+## Deduplicação de releituras (protótipo, desligada por padrão)
+
+- Implementação: `core/reads.ts` (lógica pura, 3 testes) e hook `tool.call` em `Read` em `hooks/register.ts`. Opção `dedupeReads` (padrão `false`).
+- Só age sobre leitura completa (sem `offset`, `limit` ou `pages`), com arquivo que mudou em tamanho ou mtime igual ao da leitura anterior, e com a leitura anterior ainda presente em `$.session.messages({ as: 'api' })`. Compactada, sai do contexto e não gera referência.
+- A referência é um resultado de texto curto no lugar do conteúdo. Não muda mensagens antigas, então não quebra o prefixo do cache.
+- **Testes:** 5 de hook com motor simulado (`hooks/reads.test.ts`): deduplica com a leitura no contexto, não deduplica depois da compactação, nem com arquivo alterado, nem em leitura parcial, e fica desligada por padrão. Total: 58 passando.
+- **Ao vivo (Haiku, `claude -p`, cópia isolada do plugin com a opção ligada, sem a 0.1.1 instalada):**
+  - Arquivo de 1.200 linhas (~233 KB), lido duas vezes e pergunta sobre a linha 600. Duas rodadas com a opção ligada e duas desligadas, em ordens diferentes:
+    - ligada: custo US$ 0,0159 e 0,0162; 229 mil a 230 mil tokens processados no total; respostas corretas;
+    - desligada: custo US$ 0,0722 e 0,0737; 274 mil a 277 mil tokens; respostas corretas.
+  - A diferença de cerca de 45 mil tokens processados é o tamanho da segunda leitura. Ela deixa de entrar no contexto, e a escrita de cache cai de 118 mil para 69 mil tokens.
+  - Amostra pequena: quatro sessões, três pedidos cada, uma tarefa simples. Não mede qualidade em tarefas longas nem o efeito de compactação.
+- Estimativa para o histórico de 30 dias, ainda não medida em sessões reais: as releituras somam cerca de 20 MB de texto, perto de 5 milhões de tokens. Pelo teste controlado, cada releitura evitada economiza a escrita dela uma vez e a sua leitura nos pedidos seguintes. A economia real depende de quantos pedidos vêm depois; trate o intervalo de 2% a 5% como hipótese até medir com `eval/waste.mjs` antes e depois de ativar.
+- Risco: o modelo pode precisar do conteúdo literal e aceitar a referência. Mitigação: a referência aponta para a leitura que está na conversa; se o modelo errar, a opção pode ser desligada.

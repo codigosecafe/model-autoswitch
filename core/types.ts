@@ -35,6 +35,8 @@ export type Config = {
   haikuMaxContext: number
   useClassifier: boolean
   extraRules: Rule[]
+  /** Desligado por padrão: troca releituras idênticas de arquivo por uma referência curta. */
+  dedupeReads?: boolean
 }
 
 export type State = {

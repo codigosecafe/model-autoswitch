@@ -3,6 +3,12 @@ import type { Register } from 'claude-code'
 
 import {
   CLASSIFIER_LABELS,
+  decideRead,
+  isFullRead,
+  readSig,
+  remember,
+  stubText,
+  type ReadMap,
   DEFAULT_CONFIG,
   TIERS,
   afterPrompt,
@@ -32,6 +38,7 @@ const HUMAN_ORIGINS = ['composer', 'bridge', 'sdk', 'unclassified']
 
 const stateAtom = atom({ plugin: 'model-autoswitch', key: 'state' } as const, initialState())
 const logAtom = atom({ plugin: 'model-autoswitch', key: 'log' } as const, [] as string[])
+const readsAtom = atom({ plugin: 'model-autoswitch', key: 'reads' } as const, {} as ReadMap)
 const modeAtom = atom({ plugin: 'model-autoswitch', key: 'mode' } as const, null as Mode | null)
 
 const asTier = (v: unknown, fallback: Tier): Tier =>
@@ -67,6 +74,7 @@ function readConfig(o: Readonly<Record<string, unknown>>): Config {
     haikuMaxContext: asNum(o.haikuMaxContext, d.haikuMaxContext),
     useClassifier: o.useClassifier !== false,
     extraRules: parseRules(o.extraRules),
+    dedupeReads: o.dedupeReads === true,
   }
 }
 
@@ -150,6 +158,26 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, e.args) }))
 
   // Mesma ação por ferramenta: serve onde o app não roteia o slash command do plugin (ex.: Desktop).
+  // Releitura completa e sem mudança vira referência, se a leitura anterior ainda está na conversa.
+  // Desligado por padrão (opção dedupeReads). Não altera o prefixo: só o resultado novo.
+  on('tool.call', { tool: 'Read' }, async ($, e, next) => {
+    if (!base.dedupeReads || !isFullRead(e) || typeof e.file_path !== 'string') return next(e)
+    const path = e.file_path
+    const st = await $.fs.stat(path).catch(() => undefined)
+    if (!st || st.kind !== 'file') return next(e)
+    const sig = readSig(st)
+    const prev = (await read($, readsAtom))[path]
+    if (prev && decideRead(prev, sig, await inConversation($, prev.id)) === 'stub') {
+      return { result: { type: 'text', file: { filePath: path, content: stubText(path), numLines: 0, startLine: 1, totalLines: prev.lines } } } as any
+    }
+    const out: any = await next(e)
+    if (!out.deny && !out.isError && e.tool_use_id && out.result?.type === 'text') {
+      const lines = out.result.file?.totalLines ?? 0
+      await update($, readsAtom, m => remember(m, path, { id: e.tool_use_id as string, sig, lines }))
+    }
+    return out
+  })
+
   on('tool.call', { tool: 'mcp__model-autoswitch__autoswitch' }, async ($, e) => {
     // Os argumentos vêm ao lado de `tool` no evento, não dentro de `input`.
     const { action } = e as { action?: unknown }
@@ -231,6 +259,13 @@ export const register: Register = (on, options) => {
     }
     return next(e)
   }).catch(($, e, next) => next(e))
+}
+
+/** A leitura ainda está na conversa enviada? Compactada, ela sai do contexto e não serve de referência. */
+async function inConversation($: any, toolUseId: string): Promise<boolean> {
+  const rows = await $.session.messages({ as: 'api' })
+  if (!Array.isArray(rows)) return false
+  return rows.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === 'tool_result' && b.tool_use_id === toolUseId))
 }
 
 /** Configuração em vigor: o modo escolhido em /autoswitch vale sobre o da configuração. */

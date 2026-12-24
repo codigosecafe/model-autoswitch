@@ -23,6 +23,8 @@ declare module 'claude-code' {
       log: string[]
       /** Modo escolhido em /autoswitch; null usa o da configuração. */
       mode: 'off' | 'dry-run' | 'auto' | null
+      /** Última leitura completa de cada arquivo nesta sessão, para deduplicar releituras. */
+      reads: Record<string, { id: string; sig: string; lines: number }>
     }
   }
 }
