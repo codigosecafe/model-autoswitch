@@ -24,6 +24,7 @@ declare module 'claude-code' {
         resume: 'haiku' | 'sonnet' | 'opus' | null
         sessionModel: string | null
         last: { sessionModel?: string; tier: 'haiku' | 'sonnet' | 'opus'; context: number; routed: boolean; cache?: number | null } | null
+        borrowed: number
         window: number | null
         recommended: 'haiku' | 'sonnet' | 'opus' | null
         /** Cache observado por modelo nesta conversa. */

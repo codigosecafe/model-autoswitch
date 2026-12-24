@@ -73,7 +73,7 @@ test('toda aba abre no terminal e no Desktop, sem chamada de modelo', async ($: 
   await start($, w)
   await turn($, w)
   const before = w.llm
-  const mark: Record<string, string> = { overview: 'CUSTO', routing: 'DECISÃO ATUAL', cache: 'TOKENS DE ENTRADA', context: 'USO DA JANELA', tools: 'SAÍDA DE COMANDOS', finops: 'ECONOMIA POR ESTRATÉGIA', settings: 'AUTOKEEPWARM' }
+  const mark: Record<string, string> = { overview: 'TURNOS POR MODELO', routing: 'DECISÃO ATUAL', cache: 'TOKENS DE ENTRADA', context: 'USO DA JANELA', tools: 'SAÍDA DE COMANDOS', finops: 'ECONOMIA POR ESTRATÉGIA', settings: 'AUTOKEEPWARM' }
   for (const surface of ['terminal', 'desktop']) for (const tab of TABS) {
     await press($, `tab-${tab}`, surface, pane(120))
     expect((await draw($, surface, pane(120))).includes(mark[tab]!)).toBe(true)

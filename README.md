@@ -66,7 +66,7 @@ A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AU
 
 | Aba | Responde |
 | --- | --- |
-| Overview | em que etapa a tarefa está, o que a bloqueia, quanto gastei, quanto economizei, por que o modelo mudou e o que isso custou no cache |
+| Overview | em amarelo, o autoswitch conta as últimas decisões e o motivo de cada uma; o andamento da tarefa e o que a bloqueia; em barras, o custo com e sem o plugin, a janela de contexto, o cache e os turnos por modelo |
 | Routing | decisão atual, contagens da sessão e histórico com motivo |
 | Cache | cache de cada modelo, prazo, custo de reconstruir, AutoKeepwarm, impacto da última troca |
 | Context | uso da janela, crescimento por turno, o que é enviado, memória permanente, desperdícios |
@@ -74,7 +74,7 @@ A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AU
 | FinOps | custo equivalente, economia por estratégia, gasto do próprio plugin, sinais de qualidade |
 | Settings | modo, nível das respostas, AutoKeepwarm, orçamento diário, abrir sozinho, modo compacto |
 
-No terminal, `ctrl+x tab` leva o teclado ao painel, `1` a `7` trocam de aba e `Esc` volta ao prompt. O painel nunca pede o foco. Ele começa fechado; `/autoswitch live auto`, o botão em Settings ou a opção `autoOpen` fazem abrir em toda sessão. Se você o fechar na mão, ele não reabre sozinho naquela sessão. Aberto sozinho e sem lugar ao lado da conversa, ele some em vez de ocupar a tela.
+No terminal, `ctrl+x tab` leva o teclado ao painel, `1` a `7` trocam de aba e `Esc` volta ao prompt. O painel nunca pede o foco. A plataforma mostra um painel de plugin por vez: com outro aberto (o filetree, por exemplo), cada um vira uma aba no topo do painel. Ele começa fechado; `/autoswitch live auto`, o botão em Settings ou a opção `autoOpen` fazem abrir em toda sessão. Se você o fechar na mão, ele não reabre sozinho naquela sessão. Aberto sozinho e sem lugar ao lado da conversa, ele some em vez de ocupar a tela.
 
 O desenho do painel usa apenas dados locais. Use o comando nativo `/autoswitch live`. Invocar a ferramenta por conversa pode consumir tokens.
 
