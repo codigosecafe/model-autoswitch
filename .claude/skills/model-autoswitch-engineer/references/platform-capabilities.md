@@ -45,3 +45,9 @@ Logo, hoje só dá para rotear o Codex por um cliente do app-server ou por wrapp
 - **Não emitidos, por falta de suporte:** `SESSION_CHECKPOINT` e `SESSION_RESTORED` (o plugin não cria nem restaura checkpoints). Confiança do classificador: a API não a expõe; o painel mostra "indisponível".
 - **Pendente de verificação:** se a compactação automática do motor dispara `session.compact`. Sem essa confirmação, `CONTEXT_COMPACTED` pode não cobrir a automática.
 - **Armazenamento:** os eventos ficam em `$.state` da sessão (teto de 200). Não persistem entre sessões nesta etapa.
+
+## Subcomandos de leitura do /autoswitch
+
+- `stats`, `history`, `context`, `config` e `report` leem só o estado e os eventos gravados. Não mudam o modo, não chamam modelo e não gravam arquivo.
+- `report` devolve Markdown no próprio retorno do comando. Gravar em arquivo não foi implementado: não há confirmação de que `$.fs` aceita escrita neste build.
+- Cobertos por testes puros (`core/views.test.ts`) e por teste de ferramenta (`hooks/views.test.ts`). Não verificados numa sessão real.

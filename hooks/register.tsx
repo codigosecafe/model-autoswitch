@@ -11,6 +11,11 @@ import {
   decisionEvents,
   savePercent,
   statusLine,
+  statsText,
+  historyText,
+  contextText,
+  configText,
+  reportMarkdown,
   type LiveEvent,
   isFullRead,
   readSig,
@@ -393,6 +398,20 @@ const emit = ($: any, evs: LiveEvent[]) =>
 
 async function runAutoswitch($: any, base: Config, args: string): Promise<string> {
   const arg = args.trim().toLowerCase()
+  // Visões só de leitura: não mudam o modo nem gravam nada.
+  const views: Record<string, () => Promise<string>> = {
+    stats: async () => statsText(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom)),
+    estatisticas: async () => statsText(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom)),
+    history: async () => historyText(await read($, eventsAtom)),
+    historico: async () => historyText(await read($, eventsAtom)),
+    context: async () => contextText(normalizeState(await read($, stateAtom)), await effective($, base)),
+    contexto: async () => contextText(normalizeState(await read($, stateAtom)), await effective($, base)),
+    config: async () => configText(await effective($, base)),
+    configuracao: async () => configText(await effective($, base)),
+    report: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
+    relatorio: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
+  }
+  if (views[arg]) return views[arg]()
   if (arg === 'live' || arg === 'painel') {
     await $.ui.open({ id: PANE, title: 'Autoswitch' })
     return 'Painel Autoswitch aberto ao lado da conversa.'

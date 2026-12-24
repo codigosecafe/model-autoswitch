@@ -34,6 +34,11 @@ Responda `y` para adicionar o marketplace e escolha o escopo. Depois ajuste as o
 /autoswitch on         # troca sozinho
 /autoswitch off        # desliga
 /autoswitch live       # abre o painel ao lado da conversa (Desktop; no terminal, em tela cheia e com 110 colunas)
+/autoswitch stats      # resumo: trocas, recomendações, retenções, custo e economia
+/autoswitch history    # últimos eventos MODEL_* da sessão (até 20)
+/autoswitch context    # última requisição, fração da janela, cache lido e limite
+/autoswitch config     # configuração efetiva, sem alterar nada
+/autoswitch report     # relatório em Markdown para copiar (não grava arquivo)
 ```
 
 A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AUTO | Opus → Haiku | CTX 24% | CACHE 92% | SAVE ~68%`. A opção `statusLine` desliga. Ela não aparece no Desktop, que só tem o painel. A economia é a estimativa de lista contra manter o modelo da sessão; `n/d` quer dizer que ainda não há medida.
