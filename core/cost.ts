@@ -1,5 +1,6 @@
 import { DEFAULT_PRICES, priceAt, type PriceTable } from './pricing'
 import type { State, Tier } from './types'
+import { cacheShare } from './live'
 
 /** Contagem de tokens de uma requisição (ou turno), como a API reporta. */
 export type Usage = {
@@ -82,7 +83,7 @@ export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICE
     costUsd: s.costUsd + cost,
     baselineUsd: s.baselineUsd + usageCost(kept, step.baseline, prices),
     sessionUsd: s.sessionUsd + (plugin ? usageCost(kept, step.session, prices) : cost),
-    last: { tier: used, context: promptTokens(u), routed: step.routed },
+    last: { tier: used, context: promptTokens(u), routed: step.routed, cache: cacheShare(u) },
   }
 }
 

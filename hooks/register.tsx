@@ -6,6 +6,12 @@ import {
   decideRead,
   panelModel,
   panelRows,
+  appendEvent,
+  cacheShare,
+  decisionEvents,
+  savePercent,
+  statusLine,
+  type LiveEvent,
   isFullRead,
   readSig,
   remember,
@@ -40,6 +46,7 @@ const HUMAN_ORIGINS = ['composer', 'bridge', 'sdk', 'unclassified']
 
 const stateAtom = atom({ plugin: 'model-autoswitch', key: 'state' } as const, initialState())
 const logAtom = atom({ plugin: 'model-autoswitch', key: 'log' } as const, [] as string[])
+const eventsAtom = atom({ plugin: 'model-autoswitch', key: 'events' } as const, [] as LiveEvent[])
 const readsAtom = atom({ plugin: 'model-autoswitch', key: 'reads' } as const, {} as ReadMap)
 const modeAtom = atom({ plugin: 'model-autoswitch', key: 'mode' } as const, null as Mode | null)
 
@@ -77,6 +84,7 @@ function readConfig(o: Readonly<Record<string, unknown>>): Config {
     useClassifier: o.useClassifier !== false,
     extraRules: parseRules(o.extraRules),
     dedupeReads: o.dedupeReads === true,
+    statusLine: o.statusLine !== false,
   }
 }
 
@@ -133,20 +141,61 @@ export const register: Register = (on, options) => {
       await update($, stateAtom, s =>
         addStep(normalizeState(s), { usage, used, session: session ?? used, baseline: base.baselineTier, cacheWarm, routed, isFirst }, prices),
       )
+      // Confirmada só quando a requisição roda com o modelo da rota; falha quando outro modelo respondeu.
+      if (route !== null && (e.index === 0 || used !== route)) {
+        const ok = used === route
+        await emit($, [{ at: Date.now(), type: ok ? 'MODEL_SWITCH_CONFIRMED' : 'MODEL_SWITCH_FAILED', origin: 'request', reason: ok ? 'requisição respondida pelo modelo da rota' : `respondeu ${used}, não ${route}`, from: session, tier: used }])
+      }
     }
     return r
   })
 
   // Modelo da rota falhou ou recusou: volta ao da sessão e para de mexer por um tempo.
   on('turn.complete', async ($, e, next) => {
-    if (!e.agentId && (e.reason === 'error' || e.reason === 'refusal')) {
-      await update($, stateAtom, s => {
-        const n = normalizeState(s)
-        return n.route ? onManualSwitch(n, base) : n
-      })
+    if (!e.agentId) {
+      const before = normalizeState(await read($, stateAtom))
+      if (e.reason === 'error' || e.reason === 'refusal') {
+        await emit($, before.route ? [{ at: Date.now(), type: 'MODEL_SWITCH_FAILED', origin: 'request', reason: `turno terminou com ${e.reason}; voltou ao modelo da sessão`, tier: before.route }] : [])
+        await update($, stateAtom, s => {
+          const n = normalizeState(s)
+          return n.route ? onManualSwitch(n, base) : n
+        })
+      }
+      // Economia só é registrada quando muda, para não lotar a atividade.
+      const after = normalizeState(await read($, stateAtom))
+      const last = (await read($, eventsAtom)).filter(ev => ev.type === 'SAVINGS_UPDATED').at(-1)
+      const saved = Math.round(pluginSavedUsd(after) * 1e4) / 1e4
+      if (after.turns > 0 && last?.metrics?.pluginUsd !== saved) {
+        await emit($, [{ at: Date.now(), type: 'SAVINGS_UPDATED', origin: 'usage', reason: 'fim do turno', metrics: { pluginUsd: saved, costUsd: after.costUsd } }])
+      }
     }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
+
+  // Compactação: o plugin só registra o que o motor reporta; não compacta sozinho.
+  on('session.compact', async ($, e, next) => {
+    await emit($, [{ at: Date.now(), type: 'CONTEXT_COMPACTED', origin: 'compaction', reason: `compactação (${e.trigger})` }])
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Linha de status do terminal: compõe com a sua; sem o plugin ou com statusLine desligado, nada muda.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    if (!base.statusLine) return next(e)
+    const cfg = await effective($, base)
+    const s = normalizeState(await read($, stateAtom))
+    const line = statusLine({
+      mode: cfg.mode,
+      sessionTier: tierOf(s.sessionModel ?? undefined) ?? null,
+      route: s.route,
+      recommended: s.recommended,
+      contextPct: s.window && s.last ? (100 * s.last.context) / s.window : null,
+      cachePct: s.last?.cache ?? null,
+      savePct: savePercent(pluginSavedUsd(s), s.sessionUsd),
+      ansi: true,
+    })
+    const text = e.props.text ? `${e.props.text}  ${line}` : line
+    return next({ ...e, props: { ...e.props, text } } as any)
+  }).catch(($, e, next) => next(e))
 
   // Um /model digitado pelo usuário vale: o plugin fica quieto por alguns prompts.
   on('command.run', { command: 'model' }, async ($, e, next) => {
@@ -184,7 +233,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const cfg = await effective($, base)
-    const rows = panelRows(panelModel(normalizeState(await read($, stateAtom)), cfg.mode, cfg.baselineTier, await read($, logAtom)))
+    const rows = panelRows(panelModel(normalizeState(await read($, stateAtom)), cfg.mode, cfg.baselineTier, await read($, eventsAtom)))
     return (
       <Box flexDirection="column">
         {rows.map(r => <Text dimColor={r.dim}>{r.text}</Text>)}
@@ -213,11 +262,15 @@ export const register: Register = (on, options) => {
       const model = await $.session.model()
       const session = tierOf(model)
       // O plugin nunca muda o modelo da sessão: se mudou, foi o usuário (/model, seletor, configuração).
+      const before = normalizeState(await read($, stateAtom))
+      const manual = before.sessionModel !== null && before.sessionModel !== model
       await update($, stateAtom, s => {
         const n = normalizeState(s)
         const changed = n.sessionModel !== null && n.sessionModel !== model
         return { ...(changed ? onManualSwitch(n, cfg) : n), sessionModel: model }
       })
+      const at = Date.now()
+      if (manual) await emit($, [{ at, type: 'MANUAL_OVERRIDE', origin: 'user', reason: 'modelo da sessão trocado fora do plugin', tier: session }])
       const state = normalizeState(await read($, stateAtom))
       const usage = await $.session.usage()
 
@@ -229,6 +282,7 @@ export const register: Register = (on, options) => {
         classifierFailed = classified === undefined
         const spent = Math.max(0, ((await $.session.usage()).cost?.usd ?? before) - before)
         await update($, stateAtom, s => ({ ...normalizeState(s), classifierUsd: normalizeState(s).classifierUsd + spent }))
+        await emit($, [{ at: Date.now(), type: 'CLASSIFICATION_COMPLETED', origin: 'classifier', reason: classified ? `rótulo ${classified}` : 'classificador sem resposta', tier: session, metrics: { costUsd: spent } }])
       }
 
       const current = session && cfg.mode === 'auto' ? (state.route ?? session) : session
@@ -264,9 +318,17 @@ export const register: Register = (on, options) => {
 
       const entry = `${didSwitch ? 'trocou' : d.wouldSwitch ? 'faria' : 'manteve'} ${current ?? '?'} → ${d.target}: ${d.reason}`
       await update($, logAtom, l => [entry, ...l].slice(0, LOG_MAX))
+      const ctxNow = usage.context.tokens ?? 0
+      const evs = decisionEvents(d, current, at)
+      if (ctxNow > cfg.contextLimit && (state.last?.context ?? 0) <= cfg.contextLimit) {
+        evs.push({ at, type: 'CONTEXT_WARNING', origin: 'usage', reason: 'contexto passou do limite configurado', metrics: { context: ctxNow, limit: cfg.contextLimit } })
+      }
+      await emit($, evs)
       await update($, stateAtom, s => ({
         ...afterPrompt(normalizeState(s), e.text, d, didSwitch),
         ...(didSwitch ? { route: d.target === session ? null : d.target } : {}),
+        recommended: d.shouldSwitch || d.wouldSwitch ? d.target : null,
+        window: usage.context.window ?? null,
       }))
     } catch {
       // Qualquer falha do plugin nunca bloqueia o prompt do usuário.
@@ -324,6 +386,10 @@ async function classify($: any, text: string): Promise<Complexity | undefined> {
 /** Aplica on/off/dry-run (se pedido) e devolve o texto de status. */
 /** Id do painel lateral; um painel por id. */
 const PANE = 'autoswitch-live'
+
+/** Registra só o que foi observado; nunca texto de prompt. */
+const emit = ($: any, evs: LiveEvent[]) =>
+  evs.length ? update($, eventsAtom, list => evs.reduce((l, ev) => appendEvent(l, ev), list)) : undefined
 
 async function runAutoswitch($: any, base: Config, args: string): Promise<string> {
   const arg = args.trim().toLowerCase()

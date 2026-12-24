@@ -36,3 +36,12 @@ Logo, hoje só dá para rotear o Codex por um cliente do app-server ou por wrapp
 - **Atualização:** o hook lê `$.state` (atoms). Escritas nesses atoms redesenham o painel, sem polling.
 - **Verificação:** `claude plugin test` monta o painel em `terminal` e `desktop` e confere o texto desenhado. Isso prova o hook, não a pintura. A pintura real (Desktop e terminal) **não foi verificada**: a sessão CLI abre com um diálogo de confiança que não consegui responder pela ferramenta de terminal.
 - **Não verificado:** statusline (API não checada nesta rodada), eventos `MODEL_*` como stream, controles do painel, relatórios por período.
+
+## Eventos e linha de status (Autoswitch Live, etapa 2)
+
+- **Linha de status:** `ui.render` em `{ component: 'StatusLine' }`. Só existe na superfície **terminal**; o Desktop não a desenha. O hook compõe com a saída do seu próprio `statusLine` (`e.props.text`), sem gravar nada nas configurações. Opção `statusLine` (padrão ligada) desliga.
+- **Não verificado ao vivo:** a linha não pôde ser inspecionada pelo kit de testes (o desenho volta como referência do motor). A composição é coberta só por testes de funções puras (`core/live.test.ts`). Confirmar numa sessão real de terminal.
+- **Eventos observados:** `MODEL_RECOMMENDED`, `MODEL_SWITCH_REQUESTED`, `MODEL_SWITCH_CONFIRMED` (primeira requisição roteada respondida pelo modelo da rota), `MODEL_SWITCH_FAILED` (outro modelo respondeu, ou turno com erro/recusa), `MODEL_RETAINED`, `CACHE_PROTECTED` (guarda de cache), `MANUAL_OVERRIDE`, `CONTEXT_WARNING` (cruzamento do limite), `CONTEXT_COMPACTED` (hook `session.compact`), `CLASSIFICATION_COMPLETED`, `SAVINGS_UPDATED` (só quando muda).
+- **Não emitidos, por falta de suporte:** `SESSION_CHECKPOINT` e `SESSION_RESTORED` (o plugin não cria nem restaura checkpoints). Confiança do classificador: a API não a expõe; o painel mostra "indisponível".
+- **Pendente de verificação:** se a compactação automática do motor dispara `session.compact`. Sem essa confirmação, `CONTEXT_COMPACTED` pode não cobrir a automática.
+- **Armazenamento:** os eventos ficam em `$.state` da sessão (teto de 200). Não persistem entre sessões nesta etapa.

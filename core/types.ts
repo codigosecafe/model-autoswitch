@@ -37,6 +37,8 @@ export type Config = {
   extraRules: Rule[]
   /** Desligado por padrão: troca releituras idênticas de arquivo por uma referência curta. */
   dedupeReads?: boolean
+  /** Liga a linha de status do plugin no terminal, composta com a sua. */
+  statusLine?: boolean
 }
 
 export type State = {
@@ -62,7 +64,11 @@ export type State = {
   /** Último modelo de sessão visto; mudou = o usuário trocou. */
   sessionModel: string | null
   /** Última requisição medida, para achar a recriação de cache causada por troca. */
-  last: { tier: Tier; context: number; routed: boolean } | null
+  last: { tier: Tier; context: number; routed: boolean; cache?: number | null } | null
+  /** Janela de contexto do modelo da sessão, em tokens; null antes da primeira medida. */
+  window: number | null
+  /** Modelo que o motor recomendou no último prompt, quando difere do ativo (dry-run ou troca não feita). */
+  recommended: Tier | null
 }
 
 export type Input = {
@@ -123,6 +129,8 @@ export const initialState = (): State => ({
   resume: null,
   sessionModel: null,
   last: null,
+  window: null,
+  recommended: null,
 })
 
 /** Estado salvo por uma versão anterior pode não ter os campos novos: completa com os iniciais. */

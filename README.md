@@ -36,6 +36,8 @@ Responda `y` para adicionar o marketplace e escolha o escopo. Depois ajuste as o
 /autoswitch live       # abre o painel ao lado da conversa (Desktop; no terminal, em tela cheia e com 110 colunas)
 ```
 
+A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AUTO | Opus → Haiku | CTX 24% | CACHE 92% | SAVE ~68%`. A opção `statusLine` desliga. Ela não aparece no Desktop, que só tem o painel. A economia é a estimativa de lista contra manter o modelo da sessão; `n/d` quer dizer que ainda não há medida.
+
 O painel mostra o modelo ativo, a decisão, o efeito medido e as últimas decisões. Ele só lê o estado que o motor já grava: não gasta tokens e não entra no contexto. Não verificado ao vivo nesta versão; ver a skill.
 
 ## Economia medida

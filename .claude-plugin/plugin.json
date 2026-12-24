@@ -8,6 +8,12 @@
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
+    "statusLine": {
+      "type": "boolean",
+      "title": "Linha de status",
+      "description": "Mostra o estado do autoswitch na linha de status do terminal, depois da sua.",
+      "default": true
+    },
     "dedupeReads": {
       "type": "boolean",
       "title": "Deduplicar releituras",
