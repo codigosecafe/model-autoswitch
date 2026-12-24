@@ -41,6 +41,26 @@ declare module 'claude-code' {
         }
         warmSwitches: number
         coldSwitches: number
+        /** Contagens da sessão, só para o painel explicar o que houve. */
+        tally: {
+          up: number
+          down: number
+          held: number
+          advised: number
+          reworks: number
+          escalations: number
+          fallbacks: number
+          compactions: number
+          stubs: number
+          stubTokens: number
+          input: number
+          output: number
+          read: number
+          write: number
+        }
+        lastSwitch: { at: number; from: 'haiku' | 'sonnet' | 'opus'; to: 'haiku' | 'sonnet' | 'opus'; reason: string; read: number; write: number; recacheUsd: number } | null
+        /** Contexto no fim de cada turno (até 24). */
+        trail: number[]
       }
       /** Últimas decisões, mais recente primeiro. */
       log: string[]
@@ -75,6 +95,10 @@ declare module 'claude-code' {
         usd: number
         byTool: Record<string, { n: number; chars: number }>
       }
+      /** Teto diário de pings escolhido no painel; null usa o da configuração. */
+      budget: number | null
+      /** Preferências do painel; null antes da primeira leitura. */
+      prefs: { auto: boolean; compact: boolean; tab: 'overview' | 'routing' | 'cache' | 'context' | 'tools' | 'finops' | 'settings' } | null
     }
   }
 }

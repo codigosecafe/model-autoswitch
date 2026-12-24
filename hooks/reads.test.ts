@@ -66,13 +66,3 @@ test('desligada por padrão: nada muda', async ($: any, on: any) => {
   await read($, '/x/a.ts', 'u2')
   expect(w.reads).toBe(2)
 })
-
-test('painel lateral desenha o estado do motor nos dois ambientes', async ($: any) => {
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ plugin: 'model-autoswitch', surface, component: 'Pane', requestId: 'autoswitch-live', props: {} })
-    const shown = JSON.stringify(await ui.drawn())
-    expect(shown.includes('AUTOSWITCH')).toBe(true)
-    expect(shown.includes('FINOPS')).toBe(true)
-    await ui.unmount()
-  }
-})

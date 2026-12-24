@@ -1,8 +1,10 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 // Motor simulado mínimo: uma requisição roteada e o estado que o painel e a linha de status leem.
 function engine(on: any) {
   const w = { session: 'claude-opus-5-6', asked: [] as string[] }
+  mock.clock(on)
+  mock.store(on)
   const state = new Map<string, { value: unknown; version: number }>()
   const id = (e: any) => JSON.stringify([e.plugin, e.key])
   on('state.get', (_: any, e: any) => ({ value: state.get(id(e)) ?? { value: undefined, version: 0 } }))
@@ -14,7 +16,6 @@ function engine(on: any) {
   on('session.model', () => ({ value: w.session }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, tokens: 20_000 }, rateLimits: [], cost: { usd: 0 }, promptCache: { isWarm: true, ttl: '1h' } } }))
   on('model.classify', async () => ({ value: 'write or change something' }))
-  on('clock.sleep', async () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('config.set', (_: any, e: any) => ({ value: e.value }))
@@ -40,7 +41,11 @@ test('troca roteada só aparece como confirmada depois da requisição com o mod
   await $.tool.call({ tool: 'mcp__model-autoswitch__autoswitch', action: 'on' })
   await $.prompt.submit({ text: 'git status', wait: false, origin: { kind: 'composer' } })
   expect(await step($, w)).toBe('haiku')
-  const ui = await $.ui.mount({ plugin: 'model-autoswitch', surface: 'terminal', component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  const open = () => $.ui.mount({ plugin: 'model-autoswitch', surface: 'terminal', component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  const first = await open()
+  await first.press({ key: 'tab-routing' })
+  await first.unmount()
+  const ui = await open()
   const shown = JSON.stringify(await ui.drawn())
   expect(shown.includes('pediu troca')).toBe(true)
   expect(shown.includes('troca confirmada')).toBe(true)

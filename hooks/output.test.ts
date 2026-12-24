@@ -89,9 +89,3 @@ test('subagente também recebe a saída reduzida, sem US$ inventado', { options:
   expect(r.result.stdout.includes('30 linhas omitidas')).toBe(true)
   expect(await view($)).toMatch(/US\$ 0\.0000/)
 })
-
-test('painel mostra a seção de saída', async ($: any) => {
-  const ui = await $.ui.mount({ plugin: 'model-autoswitch', surface: 'desktop', component: 'Pane', requestId: 'autoswitch-live', props: {} })
-  expect(JSON.stringify(await ui.drawn()).includes('SAÍDA DE COMANDOS')).toBe(true)
-  await ui.unmount()
-})

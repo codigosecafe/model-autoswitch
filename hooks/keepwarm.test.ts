@@ -95,6 +95,13 @@ const start = ($: any) => $.session.start({ cwd: '/projeto', source: 'startup' }
 const wait = async (w: World, min: number) => { for (let i = 0; i < min; i += 10) await w.clock.advance(Math.min(10, min - i) * MIN) }
 const day = (w: World) => w.stored.get([...w.stored.keys()].filter(k => k.startsWith('day:')).sort().at(-1) ?? '')
 
+/** Troca de aba; o painel é remontado porque o estado simulado não pede redesenho. */
+const tab = async (open: (surface: string) => Promise<any>, id: string) => {
+  const ui = await open('desktop')
+  await ui.press({ key: `tab-${id}` })
+  await ui.unmount()
+}
+
 const ON = { options: { mode: 'dry-run', autoKeepwarm: 'continuity' } }
 
 test('desligado por padrão: nenhuma pausa gasta token', { options: { mode: 'dry-run' } }, async ($: any, on: any) => {
@@ -263,9 +270,11 @@ test('painel liga a política, lembra dela e mostra o motivo nos dois ambientes'
   await start($)
   await turn($, w)
   const open = (surface: string) => $.ui.mount({ plugin: 'model-autoswitch', surface, component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  await tab(open, 'settings')
   const first = await open('terminal')
   await first.press({ key: 'keepwarm-continuity' })
   await first.unmount()
+  await tab(open, 'cache')
   for (const surface of ['terminal', 'desktop']) {
     const ui = await open(surface)
     const shown = JSON.stringify(await ui.drawn())
@@ -280,7 +289,9 @@ test('painel liga a política, lembra dela e mostra o motivo nos dois ambientes'
 test('preferência do projeto vence a global', { options: { mode: 'dry-run', autoKeepwarm: 'continuity' } }, async ($: any, on: any) => {
   const w = engine($, on)
   await start($)
-  const ui = await $.ui.mount({ plugin: 'model-autoswitch', surface: 'terminal', component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  const open = (surface: string) => $.ui.mount({ plugin: 'model-autoswitch', surface, component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  await tab(open, 'settings')
+  const ui = await open('terminal')
   await ui.press({ key: 'keepwarm-scope' })
   await ui.press({ key: 'keepwarm-off' })
   await ui.unmount()
@@ -355,7 +366,9 @@ test('comando ou botão no meio do turno não libera ping', ON, async ($: any, o
   await step($, w)
   await act($, 'status')
   await act($, 'dry-run')
-  const ui = await $.ui.mount({ plugin: 'model-autoswitch', surface: 'desktop', component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  const open = (surface: string) => $.ui.mount({ plugin: 'model-autoswitch', surface, component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  await tab(open, 'settings')
+  const ui = await open('desktop')
   await ui.press({ key: 'keepwarm-continuity' })
   await ui.unmount()
   await wait(w, 120)
@@ -376,7 +389,11 @@ test('custo do turno entra no livro do dia mesmo com comando no meio', ON, async
 test('painel aberto: um redesenho por período, por mais que o estado mude', ON, async ($: any, on: any) => {
   const w = engine($, on)
   await start($)
+  await turn($, w)
   const open = () => $.ui.mount({ plugin: 'model-autoswitch', surface: 'desktop', component: 'Pane', requestId: 'autoswitch-live', props: {} })
+  await tab(open, 'cache')
+  await w.clock.settle()
+  w.redraws = 0
   for (let i = 0; i < 5; i++) await (await open()).unmount()
   const ui = await open()
   await w.clock.advance(31_000)

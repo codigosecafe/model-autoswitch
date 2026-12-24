@@ -39,18 +39,25 @@ Logo, hoje só dá para rotear o Codex por um cliente do app-server ou por wrapp
 
 ## Painel lateral (Autoswitch Live)
 
-- **Mecanismo oficial:** `$.ui.open({ id, title })` abre um painel, desenhado pelo hook `ui.render` em `{ component: 'Pane', requestId: id }`. É o mesmo mecanismo que o `filetree` 0.9.1 usa (`hooks/pane.tsx`), que exige Claude Code 2.1.306 ou mais novo.
-- **Desktop:** o painel encaixa na lateral direita. **Terminal:** exige layout em tela cheia (`/tui fullscreen`) e no mínimo 110 colunas; abaixo disso não há painel.
-- **Renderização:** o módulo é `hooks/register.tsx` (JSX com `h`). Os elementos vêm de `$.ui.resolve(e)`, então o mesmo código serve aos dois ambientes.
-- **Atualização:** o hook lê `$.state` (atoms). Escritas nesses atoms redesenham o painel, sem polling.
-- **Verificação:** `claude plugin test` monta o painel em `terminal` e `desktop` e confere o texto desenhado. Isso prova o hook, não a pintura. A pintura real (Desktop e terminal) **não foi verificada**: a sessão CLI abre com um diálogo de confiança que não consegui responder pela ferramenta de terminal.
-- **Não verificado:** statusline (API não checada nesta rodada), eventos `MODEL_*` como stream, controles do painel, relatórios por período.
+Verificado em Claude Code 2.1.354, em sessões reais de terminal (pty com emulador) e no kit de testes. No Desktop, só no kit.
+
+- **Abrir:** `$.ui.open({ id, title })` devolve `isPlaced`; o hook `ui.render` em `{ component: 'Pane', requestId: id }` desenha. Não há opção de lado nem de largura fixa. `focus: false` é erro: para não pedir foco, omitir.
+- **Onde cai:** ao lado da conversa no Desktop e no terminal em tela cheia (`/tui fullscreen`) a partir de 110 colunas; senão, `placement: 'inline'`, acima do prompt.
+- **Abertura não pedida:** só é desenhada a partir de 144 colunas, ou 110 se a pessoa já pediu aquele painel antes e não o fechou na mão.
+- **Sessão:** `session.start` segura o primeiro prompt, então a abertura vai para `$.clock.after(0, …)`. `/clear` e `/resume` zeram `$.state` sem novo `session.start`: repor em `session.end`. O painel aberto sobrevive ao `/clear`.
+- **Fechamento:** `ui.close` traz `origin.kind` (`person`, `plugin`, `unload`). O kit de testes não levanta esse evento; conferir no terminal.
+- **Elementos:** não existe `Tabs`; as abas são `Button` com `hotkey`. `flexWrap` quebra linha nos dois ambientes. Cores por chave de tema (`success`, `warning`, `error`) acompanham claro e escuro.
+- **Redesenho:** escrever num atom lido pelo hook redesenha, com limite do motor (10/s; 30/s no terminal). Relógio só na aba Cache com cache quente, um por vez.
+- **Composição do contexto:** `$.session.usage({ breakdown: 'summary' })` é contagem local, sem tokens; traz `messageBreakdown.toolCallsByType`. Lida só com aba que a usa aberta, no máximo a cada 15 s.
+- **Vários painéis:** um id por plugin; o motor mostra um e põe os outros em abas. Conferido com o filetree.
+- **Estado simulado no kit:** com `state.get`/`state.set` simulados, escrever não redesenha: remontar para ver.
+- **Não existe para plugin:** checkpoints, confiança do classificador, posição do painel.
 
 ## Eventos e linha de status (Autoswitch Live, etapa 2)
 
 - **Linha de status:** `ui.render` em `{ component: 'StatusLine' }`. Só existe na superfície **terminal**; o Desktop não a desenha. O hook compõe com a saída do seu próprio `statusLine` (`e.props.text`), sem gravar nada nas configurações. Opção `statusLine` (padrão ligada) desliga.
-- **Não verificado ao vivo:** a linha não pôde ser inspecionada pelo kit de testes (o desenho volta como referência do motor). A composição é coberta só por testes de funções puras (`core/live.test.ts`). Confirmar numa sessão real de terminal.
-- **Eventos observados:** `MODEL_RECOMMENDED`, `MODEL_SWITCH_REQUESTED`, `MODEL_SWITCH_CONFIRMED` (primeira requisição roteada respondida pelo modelo da rota), `MODEL_SWITCH_FAILED` (outro modelo respondeu, ou turno com erro/recusa), `MODEL_RETAINED`, `CACHE_PROTECTED` (guarda de cache), `MANUAL_OVERRIDE`, `CONTEXT_WARNING` (cruzamento do limite), `CONTEXT_COMPACTED` (hook `session.compact`), `CLASSIFICATION_COMPLETED`, `SAVINGS_UPDATED` (só quando muda).
+- **Verificação:** o kit não inspeciona a linha (o desenho volta como referência do motor); o texto é coberto em `core/live.test.ts` e foi visto em sessão real de terminal em 2026-12-23.
+- **Eventos observados:** `MODEL_RECOMMENDED`, `MODEL_SWITCH_REQUESTED`, `MODEL_SWITCH_CONFIRMED` (uma vez por troca, na primeira requisição respondida pelo modelo pedido, inclusive na volta ao da sessão), `MODEL_SWITCH_FAILED` (outro modelo respondeu, ou turno com erro/recusa), `MODEL_RETAINED`, `CACHE_PROTECTED` (guarda de cache), `MANUAL_OVERRIDE`, `CONTEXT_WARNING` (cruzamento do limite), `CONTEXT_COMPACTED` (hook `session.compact`), `CLASSIFICATION_COMPLETED`, `SAVINGS_UPDATED` (só quando muda).
 - **Não emitidos, por falta de suporte:** `SESSION_CHECKPOINT` e `SESSION_RESTORED` (o plugin não cria nem restaura checkpoints). Confiança do classificador: a API não a expõe; o painel mostra "indisponível".
 - **Pendente de verificação:** se a compactação automática do motor dispara `session.compact`. Sem essa confirmação, `CONTEXT_COMPACTED` pode não cobrir a automática.
 - **Armazenamento:** os eventos ficam em `$.state` da sessão (teto de 200). Não persistem entre sessões nesta etapa.

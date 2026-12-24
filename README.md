@@ -44,7 +44,8 @@ Reinicie o Claude Code depois. Para confirmar a versão, veja `version` em `~/.c
 /autoswitch dry-run    # só avisa
 /autoswitch on         # troca sozinho
 /autoswitch off        # desliga
-/autoswitch live       # abre o painel ao lado da conversa (Desktop; no terminal, em tela cheia e com 110 colunas)
+/autoswitch live       # abre o painel (ao lado da conversa no Desktop e no terminal em tela cheia com 110 colunas; senão, acima do prompt)
+/autoswitch live auto  # abre o painel sozinho em toda sessão; `live manual` desfaz
 /autoswitch stats      # resumo: trocas, recomendações, retenções, custo e economia
 /autoswitch history    # últimos eventos MODEL_* da sessão (até 20)
 /autoswitch context    # última requisição, cache lido e o que ocupa o contexto (memória, skills, MCPs)
@@ -55,7 +56,23 @@ Reinicie o Claude Code depois. Para confirmar a versão, veja `version` em `~/.c
 
 A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AUTO | Opus → Haiku | CTX 24% | CACHE 92% | SAVE ~68%`. A opção `statusLine` desliga. Ela não aparece no Desktop, que só tem o painel. A economia é a estimativa de lista contra manter o modelo da sessão; `n/d` quer dizer que ainda não há medida.
 
-O painel mostra o modelo ativo, a decisão, o efeito medido, o cache de cada modelo e as últimas decisões, e tem os botões da política do AutoKeepwarm. Ele só lê o estado que o motor já grava: não gasta tokens e não entra no contexto. Não verificado ao vivo nesta versão; ver a skill.
+### Painel
+
+![Aba Overview depois de uma troca real](docs/img/painel-overview.svg)
+
+| Aba | Responde |
+| --- | --- |
+| Overview | quanto gastei, quanto economizei, por que o modelo mudou e o que isso custou no cache |
+| Routing | decisão atual, contagens da sessão e histórico com motivo |
+| Cache | cache de cada modelo, prazo, custo de reconstruir, AutoKeepwarm, impacto da última troca |
+| Context | uso da janela, crescimento por turno, o que é enviado, memória permanente, desperdícios |
+| Tools | ferramentas que mais ocupam o contexto, saída de comandos reduzida, releituras evitadas, rotas que falharam |
+| FinOps | custo equivalente, economia por estratégia, gasto do próprio plugin, sinais de qualidade |
+| Settings | modo, AutoKeepwarm, orçamento diário, abrir sozinho, modo compacto |
+
+No terminal, `ctrl+x tab` leva o teclado ao painel, `1` a `7` trocam de aba e `Esc` volta ao prompt. O painel nunca pede o foco. Ele começa fechado; `/autoswitch live auto`, o botão em Settings ou a opção `autoOpen` fazem abrir em toda sessão. Se você o fechar na mão, ele não reabre sozinho naquela sessão. Aberto sozinho e sem lugar ao lado da conversa, ele some em vez de ocupar a tela.
+
+O painel só lê o que o motor já grava: não chama modelo e não entra no contexto. O que não foi medido aparece como indisponível.
 
 ## Cache Intelligence
 
@@ -130,6 +147,7 @@ São preços de lista aplicados aos tokens que a API reporta, então a fatura po
 | `useClassifier` | `true` | usar o Haiku nos casos em dúvida |
 | `filterOutput` | `true` | omite progresso e repetição da saída de comandos conhecidos (só em `auto`; em `dry-run` mede) |
 | `extraRules` | vazio | uma por linha, `modelo[!]: regex` (`!` = regra forte) |
+| `autoOpen` | `false` | abre o painel em toda sessão; a escolha feita no painel ou por comando vale sobre ela |
 | `autoKeepwarm` | `off` | política inicial: `off`, `adaptive`, `economic` ou `continuity`; o painel e o comando valem sobre ela |
 | `keepwarmDailyUsd` / `keepwarmSessionUsd` | `0` | tetos do AutoKeepwarm em preço de lista; `0` calcula pelo seu uso |
 | `coldGuard` | `warn` | envio com cache expirado: `off`, `warn` ou `ask` |

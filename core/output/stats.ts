@@ -1,5 +1,6 @@
 // Contabilidade do motor de saída. Caracteres são observados; tokens e US$ são estimativa e ficam fora do efeito das trocas de modelo.
 import type { PriceTable } from '../pricing'
+import type { PanelRow } from '../panel'
 import type { Mode, Tier } from '../types'
 import type { Optimized } from './engine'
 
@@ -39,9 +40,9 @@ export function recordOutput(s: OutputStats, chars: number, r: Pick<Optimized, '
 
 const n = (x: number): string => (x >= 1000 ? `${(x / 1000).toFixed(1)} mil` : String(Math.round(x)))
 
-export function outputRows(s: OutputStats, enabled: boolean, mode: Mode): { text: string; dim?: boolean }[] {
+export function outputRows(s: OutputStats, enabled: boolean, mode: Mode): PanelRow[] {
   const state = !enabled || mode === 'off' ? 'desligada' : mode === 'auto' ? 'ligada' : 'só medindo (dry-run)'
-  const rows: { text: string; dim?: boolean }[] = [{ text: `SAÍDA DE COMANDOS · redução ${state}` }]
+  const rows: PanelRow[] = [{ text: `SAÍDA DE COMANDOS · redução ${state}`, tone: 'title' }]
   if (!s.seen) return [...rows, { text: '  nenhuma saída examinada ainda', dim: true }]
   const pct = (x: number) => `${((100 * x) / Math.max(1, s.seenChars)).toFixed(1)}%`
   rows.push({ text: `  examinadas: ${s.seen} · reduzidas: ${s.applied}` })
