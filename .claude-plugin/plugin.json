@@ -122,6 +122,47 @@
       "title": "Preços (JSON opcional)",
       "description": "Sobrescreve a tabela padrão, US$ por milhão. Ex.: {\"opus\":{\"output\":20}}",
       "default": ""
+    },
+    "autoKeepwarm": {
+      "type": "string",
+      "title": "AutoKeepwarm",
+      "description": "Mantém o cache quente em pausas quando a economia esperada paga os pings. Gasta tokens: começa desligado. adaptive é o recomendado; o painel e /autoswitch keepwarm valem sobre esta opção.",
+      "default": "off",
+      "options": [
+        "off",
+        "adaptive",
+        "economic",
+        "continuity"
+      ]
+    },
+    "keepwarmDailyUsd": {
+      "type": "number",
+      "title": "Teto diário do AutoKeepwarm (US$)",
+      "description": "Soma de todas as sessões, em preço de lista. 0 calcula pelo seu uso.",
+      "default": 0
+    },
+    "keepwarmSessionUsd": {
+      "type": "number",
+      "title": "Teto por sessão do AutoKeepwarm (US$)",
+      "description": "Em preço de lista. 0 calcula pelo seu uso.",
+      "default": 0
+    },
+    "coldGuard": {
+      "type": "string",
+      "title": "Envio com cache expirado",
+      "description": "warn avisa o custo e envia; ask pergunta antes, só quando há alguém para responder; off não faz nada.",
+      "default": "warn",
+      "options": [
+        "off",
+        "warn",
+        "ask"
+      ]
+    },
+    "coldGuardUsd": {
+      "type": "number",
+      "title": "Aviso de envio a frio a partir de (US$)",
+      "description": "Reescrita mínima, em preço de lista, para avisar ou perguntar.",
+      "default": 1
     }
   }
 }

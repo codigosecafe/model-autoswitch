@@ -75,6 +75,9 @@ export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICE
   // Trocou de modelo com o cache quente: a reescrita é custo da troca, e a referência não a pagaria.
   const switched = s.last !== null && s.last.tier !== used && step.cacheWarm
   const kept = switched ? withoutRecache(u, s.last!.context) : u
+  // Observado, não previsto: a troca reaproveitou o cache do destino?
+  const moved = s.last !== null && s.last.tier !== used
+  const hit = moved && u.cache_read_input_tokens >= 0.5 * s.last!.context
   const plugin = step.routed || (switched && s.last!.routed)
   return {
     ...s,
@@ -83,13 +86,18 @@ export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICE
     costUsd: s.costUsd + cost,
     baselineUsd: s.baselineUsd + usageCost(kept, step.baseline, prices),
     sessionUsd: s.sessionUsd + (plugin ? usageCost(kept, step.session, prices) : cost),
+    warmSwitches: s.warmSwitches + (moved && hit ? 1 : 0),
+    coldSwitches: s.coldSwitches + (moved && !hit ? 1 : 0),
     last: { tier: used, context: promptTokens(u), routed: step.routed, cache: cacheShare(u) },
   }
 }
 
-/** Efeito líquido do plugin: o que a sessão custaria sem ele, menos o real e o classificador. */
-export const pluginSavedUsd = (s: State): number => s.sessionUsd - s.costUsd - s.classifierUsd
+/** Manutenção do cache: reescritas evitadas menos os pings. Parcela separada: não entra em `costUsd` nem em `sessionUsd`. */
+export const keepNetUsd = (s: Pick<State, 'keep'>): number => s.keep.avoidedUsd - s.keep.usd
+
+/** Efeito líquido do plugin: o que a sessão custaria sem ele, menos o real, o classificador e a manutenção do cache. */
+export const pluginSavedUsd = (s: State): number => s.sessionUsd - s.costUsd - s.classifierUsd + keepNetUsd(s)
 
 /** Diferença para o modelo de referência (inclui a escolha do próprio usuário, não só o plugin). */
-export const savedUsd = (s: Pick<State, 'baselineUsd' | 'costUsd'> & { classifierUsd?: number }): number =>
-  s.baselineUsd - s.costUsd - (s.classifierUsd ?? 0)
+export const savedUsd = (s: Pick<State, 'baselineUsd' | 'costUsd'> & { classifierUsd?: number; keep?: State['keep'] }): number =>
+  s.baselineUsd - s.costUsd - (s.classifierUsd ?? 0) + (s.keep ? keepNetUsd({ keep: s.keep }) : 0)

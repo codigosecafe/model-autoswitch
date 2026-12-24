@@ -16,6 +16,12 @@ Lê os transcripts em `~/.claude/projects`, imprime só agregados e não envia n
 
 Limites: supõe os mesmos tokens em qualquer modelo; roda só as regras, enquanto o padrão do plugin usa o classificador (que reenviaria prompts reais), então o número **não** é a economia da configuração padrão; "difíceis em opus" conta apenas os prompts que as regras reconhecem. Percentual menor de custo **não** é melhora se "difíceis em opus" cai.
 
+## Replay de cache
+
+`eval/cache.mjs` refaz as pausas reais com `decideKeep()` de produção, aprendendo só com o passado, e mostra dois limites: sessão abandonada aberta ou fechada. Ajustar nos últimos 30 dias (`--from 30`) e conferir no período anterior (`--to 30`). A soma de roteamento e manutenção ainda não é simulada em conjunto.
+
+Para provar um ping no motor sem esperar o prazo: cópia descartável do plugin com outro nome, `pingPeriod` de 20 s e decisão forçada.
+
 ## Ainda não medido
 
 Qualidade por modelo e categoria, taxa de conclusão, retrabalho por modelo e roteamento adaptativo. Para medir qualidade é preciso um conjunto de tarefas com verificação objetiva (testes que passam ou falham), executado por modelo, com orçamento aprovado pelo usuário.

@@ -24,7 +24,7 @@ A rota é fixa até a próxima decisão. Trocar só por um turno pagaria a reesc
 | Descer | sim | só com `expectedSaving > 0` |
 | Subir até o modelo do usuário | não | não |
 | Subir por retrabalho repetido | não | não |
-| Subir além do modelo do usuário | sim | barrado com cache quente acima de `contextLimit` |
+| Subir além do modelo do usuário | sim | barrado com cache quente acima de `contextLimit`, salvo se o destino também está em cache |
 | Regra forte (`!`) para cima | não | não |
 | Regra forte para baixo | sim | não |
 
