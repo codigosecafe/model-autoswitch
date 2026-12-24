@@ -11,13 +11,19 @@ declare module 'claude-code' {
         turns: number
         costUsd: number
         baselineUsd: number
+        costByTier: Record<'haiku' | 'sonnet' | 'opus', number>
+        agentUsd: number
+        agentTokens: number
+        unpriced: number
+        unknownClassifications: number
+        recentSteps: string[]
         turnsByTier: { haiku: number; sonnet: number; opus: number }
         sessionUsd: number
         classifierUsd: number
         route: 'haiku' | 'sonnet' | 'opus' | null
         resume: 'haiku' | 'sonnet' | 'opus' | null
         sessionModel: string | null
-        last: { tier: 'haiku' | 'sonnet' | 'opus'; context: number; routed: boolean; cache?: number | null } | null
+        last: { sessionModel?: string; tier: 'haiku' | 'sonnet' | 'opus'; context: number; routed: boolean; cache?: number | null } | null
         window: number | null
         recommended: 'haiku' | 'sonnet' | 'opus' | null
         /** Cache observado por modelo nesta conversa. */
@@ -95,6 +101,26 @@ declare module 'claude-code' {
         usd: number
         byTool: Record<string, { n: number; chars: number }>
       }
+      /** Response Efficiency: chamadas (só hashes e contagens) e etapas da lista de tarefas. */
+      work: {
+        calls: Record<string, { result: string; same: number; fails: number; at: number; told: boolean }>
+        epoch: number
+        total: number
+        errors: number
+        repeats: number
+        cycles: number
+        notes: number
+        byTool: Record<string, number>
+        steps: { id: string; text: string; status: 'pending' | 'in_progress' | 'completed' }[]
+        block: { tool: string; kind: 'denied' | 'cycle' } | null
+        guideUsd: number
+      }
+      /** Nível que esta conversa recebeu; null antes da primeira requisição. */
+      guide: { section: 'auto' | 'compact' | 'balanced' | 'detailed' | 'off'; said: 'auto' | 'compact' | 'balanced' | 'detailed' | 'off'; stale: boolean } | null
+      /** Nível escolhido em /autoswitch respostas; null usa o da configuração. */
+      level: 'auto' | 'compact' | 'balanced' | 'detailed' | 'off' | null
+      /** Subida para o Opus nesta conversa: pergunta, ou a pessoa pediu para não perguntar mais (fica sem Opus). */
+      opus: 'ask' | 'never'
       /** Teto diário de pings escolhido no painel; null usa o da configuração. */
       budget: number | null
       /** Preferências do painel; null antes da primeira leitura. */

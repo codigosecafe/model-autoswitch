@@ -9,7 +9,7 @@ export const outputAtom = atom({ plugin: 'model-autoswitch', key: 'output' } as 
 function plainStdout(out: any): string | null {
   const r = out?.result
   if (!out || out.deny || out.isError || !r || typeof r.stdout !== 'string') return null
-  if (r.interrupted || r.isImage || r.backgroundTaskId || r.persistedOutputPath || r.rawOutputPath || r.unsavedOutputNote || r.structuredContent || r.stderr) return null
+  if ((r.exitCode != null && r.exitCode !== 0) || r.interrupted || r.isImage || r.backgroundTaskId || r.persistedOutputPath || r.rawOutputPath || r.unsavedOutputNote || r.structuredContent || r.stderr) return null
   return r.stdout
 }
 
@@ -51,7 +51,9 @@ export async function reduceOutput($: any, command: unknown, out: any, mode: Mod
       await update($, outputAtom, (s: OutputStats) => recordOutput(s, stdout.length, r && { saved: r.saved, label }, applied, tier, prices))
     } catch { /* sem registro */ }
     // Objeto novo, sem `ref`: com ele o motor usaria a mensagem original.
-    return applied ? { result: { ...out.result, stdout: r!.text }, ...(out.context ? { context: out.context } : {}) } : out
+    if (!applied) return out
+    const { ref: _, ...rest } = out
+    return { ...rest, result: { ...out.result, stdout: r!.text } }
   } catch {
     return out
   }

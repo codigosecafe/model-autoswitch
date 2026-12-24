@@ -8,7 +8,7 @@ test('stats conta eventos e mostra n/d quando não há turnos', () => {
   const out = statsText(initialState(), cfg, [ev('MODEL_RECOMMENDED'), ev('CACHE_PROTECTED'), ev('CACHE_PROTECTED')])
   expect(out.includes('recomendadas e não feitas: 1')).toBe(true)
   expect(out.includes('proteção de cache: 2')).toBe(true)
-  expect(out.includes('trocas feitas: 0 (n/d dos turnos)')).toBe(true)
+  expect(out.includes('trocas solicitadas: 0 (n/d dos turnos)')).toBe(true)
 })
 
 test('history sem eventos avisa, e com eventos mostra os mais recentes', () => {

@@ -26,6 +26,25 @@
       "description": "Omite progresso e repetição da saída de comandos conhecidos antes de ela entrar na conversa. Erros e avisos ficam. Vale no modo auto; em dry-run só mede.",
       "default": true
     },
+    "confirmOpus": {
+      "type": "boolean",
+      "title": "Confirmar antes do Opus",
+      "description": "Antes de subir para o Opus, explica o motivo e o custo e pergunta. Sem resposta, não sobe. Não vale quando o Opus é o modelo que você escolheu na sessão.",
+      "default": true
+    },
+    "responseEfficiency": {
+      "type": "string",
+      "title": "Respostas eficientes",
+      "description": "Instruções fixas para respostas objetivas e aviso de chamadas repetidas. auto deixa o modelo escolher a profundidade pela tarefa. Só vale no modo auto do plugin; um estilo de saída seu tem prioridade.",
+      "default": "auto",
+      "options": [
+        "auto",
+        "compact",
+        "balanced",
+        "detailed",
+        "off"
+      ]
+    },
     "dedupeReads": {
       "type": "boolean",
       "title": "Deduplicar releituras",
@@ -120,8 +139,8 @@
     "useClassifier": {
       "type": "boolean",
       "title": "Usar classificador Haiku",
-      "description": "Em prompts sem regra, pergunta ao Haiku se a tarefa é simples, padrão ou difícil (custo desprezível).",
-      "default": true
+      "description": "Opcional e pago. Envia ao Haiku até 1.500 caracteres de prompts sem regra, inclusive em dry-run.",
+      "default": false
     },
     "extraRules": {
       "type": "string",

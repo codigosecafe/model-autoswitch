@@ -18,7 +18,7 @@ Motor em `core/output/`, puro e determinístico: nenhuma chamada a LLM, processo
 - `| grep` e afins, `--json`, `--verbose`: o agente escolheu o que quer ver. No máximo agrupamento sem perda.
 - Omitir diagnóstico repetido só onde o caminho é absoluto (MSBuild). Em monorepo JS, a mesma linha relativa pode ser de dois arquivos.
 - Regra curta (`---`, `+++`) só em instalação: qualquer script pode imprimir isso.
-- Agrupamento só vale se `expand(group(x)) === x` naquela saída.
+- Agrupamento só vale se `expand(group(x)) === x` naquela saída. Para listagens, confira diretórios, mudanças de pasta, mensagens soltas, NUL e pipelines.
 - Auditoria e resolução (`audit`, `ls`, `why`, `outdated`) não perdem linha.
 - O filtro nunca chama `next` de novo: isso rodaria o comando duas vezes.
 - Só o resultado novo muda; o prefixo em cache não é tocado.

@@ -1,5 +1,6 @@
 // Núcleo agnóstico de agente: nada aqui importa 'claude-code' nem usa `$`.
 import type { CacheRegistry, Policy, Strategy, SwitchKind } from './cache'
+import type { Level } from './efficiency'
 
 export type Tier = 'haiku' | 'sonnet' | 'opus'
 export const TIERS: readonly Tier[] = ['haiku', 'sonnet', 'opus']
@@ -13,7 +14,7 @@ export type Rule = {
   /** Expressão regular (sem barras), aplicada ao texto em minúsculas. */
   pattern: string
   tier: Tier
-  /** Regra forte: vale mesmo com cooldown e contexto grande. */
+  /** Regra forte permite subir mesmo com cooldown e contexto grande. */
   strong?: boolean
 }
 
@@ -36,8 +37,12 @@ export type Config = {
   haikuMaxContext: number
   useClassifier: boolean
   extraRules: Rule[]
+  /** Subir para o Opus só com a confirmação da pessoa. Ausente = ligado. */
+  confirmOpus?: boolean
   /** Desligado por padrão: troca releituras idênticas de arquivo por uma referência curta. */
   dedupeReads?: boolean
+  /** Nível das respostas; só altera o que o modelo recebe no modo auto. */
+  responseEfficiency?: Level
   /** Liga a linha de status do plugin no terminal, composta com a sua. */
   statusLine?: boolean
   /** Abre o painel em toda sessão, até a pessoa escolher outra coisa no próprio painel. */
@@ -114,6 +119,12 @@ export type State = {
   turns: number
   costUsd: number
   baselineUsd: number
+  costByTier: Record<Tier, number>
+  agentUsd: number
+  agentTokens: number
+  unpriced: number
+  unknownClassifications: number
+  recentSteps: string[]
   turnsByTier: Record<Tier, number>
   /** Os mesmos turnos se o plugin não tivesse mexido no modelo da sessão. */
   sessionUsd: number
@@ -126,7 +137,7 @@ export type State = {
   /** Último modelo de sessão visto; mudou = o usuário trocou. */
   sessionModel: string | null
   /** Última requisição medida, para achar a recriação de cache causada por troca. */
-  last: { tier: Tier; context: number; routed: boolean; cache?: number | null } | null
+  last: { sessionModel?: string; tier: Tier; context: number; routed: boolean; cache?: number | null } | null
   /** Janela de contexto do modelo da sessão, em tokens; null antes da primeira medida. */
   window: number | null
   /** Modelo que o motor recomendou no último prompt, quando difere do ativo (dry-run ou troca não feita). */
@@ -187,8 +198,10 @@ export const DEFAULT_CONFIG: Config = {
   manualSilence: 6,
   expectedTurns: 8,
   haikuMaxContext: 150_000,
-  useClassifier: true,
+  useClassifier: false,
   extraRules: [],
+  confirmOpus: true,
+  responseEfficiency: 'auto',
   autoKeepwarm: 'off',
   keepwarmDailyUsd: 0,
   keepwarmSessionUsd: 0,
@@ -214,6 +227,8 @@ export const initialState = (): State => ({
   turns: 0,
   costUsd: 0,
   baselineUsd: 0,
+  costByTier: { haiku: 0, sonnet: 0, opus: 0 },
+  agentUsd: 0, agentTokens: 0, unpriced: 0, unknownClassifications: 0, recentSteps: [],
   turnsByTier: { haiku: 0, sonnet: 0, opus: 0 },
   sessionUsd: 0,
   classifierUsd: 0,

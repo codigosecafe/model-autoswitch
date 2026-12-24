@@ -13,6 +13,11 @@ const LIGHT: string[] = [
   '^\\s*(explain|explique|explica)\\s+(this|esse|essa|isto|o)\\b',
 ]
 
+// Uma ação irreversível não vira consulta simples só porque começa com "show" ou "liste".
+const HIGH_RISK = /\b(?:drop\s+(?:table|database)|data loss|perda de dados|privilege escalation|escalada de privil[eé]gios)\b/iu
+const PRODUCTION = /\b(?:prod(?:uction)?|produ[cç][aã]o)\b/iu
+const MUTATION = /\b(?:rollback|migration|migra[cç][aã]o|delet\p{L}*|apag\p{L}*|exclu\p{L}*)\b/iu
+
 const HEAVY: string[] = [
   '\\b(root[- ]cause|causa[- ]raiz)\\b',
   '\\binvestig\\p{L}*',
@@ -49,6 +54,15 @@ function matches(pattern: string, text: string, flags = 'i'): boolean {
   }
 }
 
+/** Trecho do pedido que casou uma regra pesada padrão. Só para mostrar à pessoa; nunca é registrado. */
+export function heavyWord(prompt: string): string | undefined {
+  for (const p of HEAVY) {
+    const m = new RegExp(p, 'iu').exec(prompt)
+    if (m) return m[0].slice(0, 40)
+  }
+  return undefined
+}
+
 /** Primeira regra que casa: as do usuário, depois as padrão. */
 export function matchRules(prompt: string, extra: readonly Rule[]): RuleHit | undefined {
   const text = prompt.toLowerCase()
@@ -57,6 +71,7 @@ export function matchRules(prompt: string, extra: readonly Rule[]): RuleHit | un
       return { tier: r.tier, strong: r.strong === true, reason: `rule /${r.pattern}/` }
     }
   }
+  if (HIGH_RISK.test(text) || (PRODUCTION.test(text) && MUTATION.test(text))) return { tier: 'opus', strong: true, reason: 'high risk operation' }
   // Pesadas antes das leves: "explique o root cause do deadlock" não é pergunta simples.
   for (const p of HEAVY) {
     if (matches(p, text, 'iu')) return { tier: 'opus', strong: false, reason: 'hard reasoning keyword' }

@@ -85,7 +85,7 @@ function dropLines(text: string, rules: readonly Rule[], dedupe: boolean): { tex
     if (gone) drop('quadros de progresso', gone)
     for (const line of kept) {
       const inner = line.replace(WORKSPACE, '')
-      const rule = rules.find(r => (r.re.test(line) || (inner !== line && r.re.test(inner))) && (r.named || !isDiagnostic(line)))
+      const rule = !/\b(warn(ing)?|error|fatal|panic|aviso|erro|falha)\b[:! ]/i.test(line) && rules.find(r => (r.re.test(line) || (inner !== line && r.re.test(inner))) && (r.named || !isDiagnostic(line)))
       if (rule) { drop(rule.id); continue }
       if (dedupe && line.length >= 40 && DIAGNOSTIC.test(line)) {
         if (seen.has(line)) { drop('diagnóstico repetido'); continue }
@@ -114,7 +114,7 @@ export function createEngine(adapters: readonly Adapter[]) {
 
   /** null = preservar a saída original, byte a byte. */
   return function optimize(command: string, output: string): Optimized | null {
-    if (output.length < MIN_SAVED * 2) return null
+    if (output.length < MIN_SAVED * 2 || output.includes('\0') || /^\[autoswitch: /m.test(output)) return null
     const parsed = parseCommand(command)
     if (!parsed) return null
     const plan = resolve(parsed, find)
@@ -133,14 +133,18 @@ export function createEngine(adapters: readonly Adapter[]) {
         text = `${r.text.replace(/\n+$/, '')}\n[autoswitch: ${n} linhas omitidas: ${parts}]`
       }
     }
-    const by = plan.matches.find(m => m.group)?.group
+    const by = plan.matches.find(m => m.group && m.group !== 'directory')?.group ?? plan.matches.find(m => m.group)?.group
     // Se a saída já traz o marcador (outra camada agrupou antes), não agrupar de novo.
+    if (by === 'directory') {
+      const commands = parsed.pipelines.filter(([s]) => s?.name !== 'cd')
+      if (commands.length !== 1 || commands[0]!.slice(1).some(s => !SELECTORS.has(s.name) && !CUTTERS.has(s.name))) return null
+    }
     const packed = by && !/^▸/m.test(text) ? group(text, by) : null
-    if (packed) text = `[autoswitch: "▸ x" é o ${by === 'path' ? 'arquivo' : 'job e passo'} das linhas abaixo dele]\n${packed}`
+    if (packed) text = `[autoswitch: "▸ x" é o ${by === 'directory' ? 'prefixo de diretório' : by === 'path' ? 'arquivo' : 'job e passo'} das linhas abaixo dele]\n${packed}`
 
     const saved = output.length - text.length
     if (saved < MIN_SAVED || saved < output.length * MIN_SHARE) return null
-    const main = plan.matches.find(m => m.rules?.length || m.group) ?? plan.matches[0]!
+    const main = (packed && plan.matches.find(m => m.group === by)) || plan.matches.find(m => m.rules?.length) || plan.matches[0]!
     return { text, tool: main.tool, op: main.op, saved, dropped, ambiguous: main.ambiguous === true, cwd: parsed.cwd }
   }
 }

@@ -74,3 +74,20 @@ test('an older saved state is completed with the new fields', async () => {
   expect(s.route).toBe(null)
   expect(pluginSavedUsd(s)).toBe(0)
 })
+
+test('a versão efetiva tem tarifa própria, sem substituir preços explícitos', () => {
+  const u = { ...usage, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 }
+  for (const [used, model, price] of [['haiku', 'claude-haiku-4-5', 1], ['opus', 'claude-opus-4-8', 5], ['sonnet', 'claude-sonnet-4-6', 3]] as const) {
+    const req = step({ used, usage: u, model })
+    const s = addStep(initialState(), req)
+    expect(s.costByTier[used]).toBe(price / 1000)
+    expect(pluginSavedUsd(s)).toBe(0)
+    expect(addStep(initialState(), req, mergePrices(JSON.stringify({ [used]: { input: 7 } }))).costUsd).toBe(0.007)
+  }
+})
+
+test('escolha manual não atribui a reescrita à rota anterior', () => {
+  const first = addStep(initialState(), step({ used: 'haiku', session: 'opus', sessionModel: 'opus', routed: true }))
+  const manual = addStep(first, step({ sessionModel: 'sonnet' }))
+  expect(near(pluginSavedUsd(first), pluginSavedUsd(manual))).toBe(true)
+})

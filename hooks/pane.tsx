@@ -3,10 +3,11 @@
 // ocupar a conversa quando não há lugar ao lado, seguem o comportamento dele; nenhum código foi copiado.
 import { atom, read, update } from 'claude-code'
 import {
-  POLICIES, emptyDay, initialState, needsBreakdown, normalizeState, tabBar, tabRows, ticks, TABS,
-  type Breakdown, type Config, type DayLedger, type LiveEvent, type Mode, type Policy, type PriceTable, type Tab, type Tone,
+  LEVELS, POLICIES, emptyDay, initialState, needsBreakdown, normalizeState, tabBar, tabRows, ticks, TABS,
+  type Breakdown, type Config, type DayLedger, type Level, type LiveEvent, type Mode, type Policy, type PriceTable, type Tab, type Tone,
 } from '../core'
 import { BUDGETS, setBudget, setMode, setPolicy } from './keepwarm'
+import { efficiencyState, setLevel } from './efficiency'
 import { outputView } from './output'
 import { effective, timeOf } from './state'
 
@@ -122,6 +123,7 @@ const COLOR: Record<Tone, { bold?: boolean; color?: string }> = {
   title: { bold: true }, good: { color: 'success' }, warn: { color: 'warning' }, bad: { color: 'error' },
 }
 const POLICY_LABEL: Record<Policy, string> = { off: 'Desligado', adaptive: 'Adaptativo (recomendado)', economic: 'Econômico', continuity: 'Continuidade' }
+const LEVEL_LABEL: Record<Level, string> = { auto: 'Automático', compact: 'Compacto', balanced: 'Equilibrado', detailed: 'Detalhado', off: 'Desligado' }
 const MODES: readonly [Mode, string][] = [['off', 'Desligado'], ['dry-run', 'Só avisa'], ['auto', 'Troca sozinho']]
 
 export async function renderPane($: any, e: any, base: Config, prices: PriceTable, filterOutput: boolean): Promise<any> {
@@ -157,6 +159,7 @@ export async function renderPane($: any, e: any, base: Config, prices: PriceTabl
   const rows = tabRows(tab, {
     s, cfg, events: await read($, eventsAtom), view: { now, policy, prices, day: await read($, dayAtom) },
     breakdown: live.detail.data, rows: e.props.scroll?.bodyRows ?? 40, compact: prefs.compact,
+    efficiency: await efficiencyState($, base),
     output: tab === 'tools' ? await outputView($, filterOutput, cfg.mode) : undefined,
   })
   const go = (to: Tab) => setPrefs($, { tab: to })
@@ -185,6 +188,7 @@ async function settingsControls($: any, e: any, base: Config, prices: PriceTable
   const { Box, Text, Button } = $.ui.resolve(e)
   const scope = await read($, scopeAtom)
   const budget = await read($, budgetAtom)
+  const { wanted } = await efficiencyState($, base)
   const mark = (on: boolean, label: string) => `${on ? '● ' : ''}${label}`
   return (
     <Box flexDirection="column">
@@ -192,6 +196,13 @@ async function settingsControls($: any, e: any, base: Config, prices: PriceTable
       <Text bold>AUTOSWITCH (esta sessão)</Text>
       <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
         {MODES.map(([m, label]) => <Button key={`mode-${m}`} label={mark(m === mode, label)} onPress={() => setMode($, base, prices, m)} />)}
+      </Box>
+      <Text> </Text>
+      <Text bold>RESPOSTAS (esta conversa)</Text>
+      <Text dimColor>{mode === 'auto' ? 'mudança vale no próximo prompt' : 'só vale no modo Troca sozinho'}</Text>
+      <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+        {LEVELS.map(l => <Button key={`level-${l}`} label={mark(l === wanted, LEVEL_LABEL[l])} onPress={() => setLevel($, l)} />)}
+        <Button key="level-inherit" label="usar a configuração" onPress={() => setLevel($, null)} />
       </Box>
       <Text> </Text>
       <Text bold>{`AUTOKEEPWARM (${scope === 'global' ? 'todas as sessões' : 'só este projeto'})`}</Text>

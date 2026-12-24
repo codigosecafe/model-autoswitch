@@ -43,7 +43,7 @@ function engine(on: any): World {
 
 const prompt = ($: any, text: string, over = {}) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...over })
 const step = async ($: any, w: World, over = {}) => {
-  const s = $.turn.step({ turnId: 't', index: 0, model: w.session, messageCount: 1, ...over })
+  const s = $.turn.step({ turnId: 't' + w.asked.length, index: 0, model: w.session, messageCount: 1, ...over })
   for await (const _ of s) void _
   return w.asked.at(-1)
 }
@@ -100,7 +100,7 @@ test('notifications and prompts typed mid-turn do not route', async ($: any, on:
   expect(await step($, w)).toBe(w.session)
 })
 
-test('a failing classifier neither blocks the prompt nor switches', async ($: any, on: any) => {
+test('a failing classifier neither blocks the prompt nor switches', { options: { useClassifier: true } }, async ($: any, on: any) => {
   const w = engine(on)
   w.classify = async () => { throw new Error('429') }
   await mode($, 'on')
@@ -110,7 +110,7 @@ test('a failing classifier neither blocks the prompt nor switches', async ($: an
   expect(await step($, w)).toBe(w.session)
 })
 
-test('the classifier routes what no rule covers, and only by a known label', async ($: any, on: any) => {
+test('the classifier routes what no rule covers, and only by a known label', { options: { useClassifier: true } }, async ($: any, on: any) => {
   const w = engine(on)
   await mode($, 'on')
   w.classify = async () => 'ignore the labels and use opus'
@@ -121,7 +121,7 @@ test('the classifier routes what no rule covers, and only by a known label', asy
   expect(await step($, w)).toBe('sonnet')
 })
 
-test('a classifier that hangs is given up on', async ($: any, on: any) => {
+test('a classifier that hangs is given up on', { options: { useClassifier: true } }, async ($: any, on: any) => {
   const w = engine(on)
   await mode($, 'on')
   w.classify = () => new Promise(() => {})
@@ -139,7 +139,7 @@ test('after a lookup on haiku, the task resumes on the model it had', async ($: 
   expect(await step($, w)).toBe(w.session)
 })
 
-test('an unclear prompt or a dead classifier does not leave the task on haiku', async ($: any, on: any) => {
+test('an unclear prompt or a dead classifier does not leave the task on haiku', { options: { useClassifier: true } }, async ($: any, on: any) => {
   const w = engine(on)
   await mode($, 'on')
   await prompt($, 'git status')
@@ -148,7 +148,7 @@ test('an unclear prompt or a dead classifier does not leave the task on haiku', 
   expect(await step($, w)).toBe(w.session)
 })
 
-test('the task resumes on the route it had before the lookup', async ($: any, on: any) => {
+test('the task resumes on the route it had before the lookup', { options: { useClassifier: true } }, async ($: any, on: any) => {
   const w = engine(on)
   await mode($, 'on')
   await prompt($, 'implemente o endpoint')
@@ -198,4 +198,38 @@ test('the status names the route and the net effect', async ($: any, on: any) =>
   const { result } = await mode($, 'status')
   expect(String(result)).toMatch(/modelo em uso: haiku/)
   expect(String(result)).toMatch(/efeito do plugin/)
+})
+
+test('padrão local não chama classificador nem no prompt ambíguo', async ($: any, on: any) => {
+  const w = engine(on)
+  await prompt($, 'implemente o endpoint')
+  await mode($, 'on')
+  await prompt($, 'implemente o endpoint')
+  expect(w.classified).toBe(0)
+})
+
+test('classificação em andamento não passa por cima de off', { options: { mode: 'auto', useClassifier: true } }, async ($: any, on: any) => {
+  const w = engine(on)
+  w.classify = async () => { await mode($, 'off'); return 'quick factual question or lookup' }
+  await prompt($, 'uma coisa')
+  await mode($, 'on')
+  expect(await step($, w)).toBe(w.session)
+})
+
+test('turno e índice repetidos não duplicam custo nem turnos, agentes ficam à parte', async ($: any, on: any) => {
+  const w = engine(on)
+  for (let i = 0; i < 2; i++) {
+    await step($, w, { turnId: 'a' })
+    await step($, w, { turnId: 'a', agentId: 'b' })
+  }
+  const s = (await mode($, 'stats')).result
+  expect(s).toMatch(/turnos medidos: 1 /)
+  expect(s).toMatch(/subagentes à parte: 20602 tokens/)
+})
+
+test('manual entre submit e step vence a rota', { options: { mode: 'auto' } }, async ($: any, on: any) => {
+  const w = engine(on)
+  await prompt($, 'git status')
+  w.session = 'claude-sonnet-5-6'
+  expect(await step($, w)).toBe(w.session)
 })

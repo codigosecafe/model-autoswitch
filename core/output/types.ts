@@ -24,7 +24,7 @@ export type Match = {
   op: Op
   rules?: readonly Rule[]
   /** Tira o prefixo repetido sem perder nada; conferido por ida e volta a cada uso. */
-  group?: 'path' | 'tab'
+  group?: 'path' | 'tab' | 'directory'
   /** Omite a segunda cópia idêntica de um diagnóstico. Só para ferramenta que imprime caminho absoluto. */
   dedupe?: true
   /** Só o projeto diz qual é o gerenciador (ex.: `vitest` direto, `yarn` 1 ou 2+). */

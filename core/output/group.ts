@@ -50,21 +50,36 @@ function groupTab(lines: string[]): string[] {
   return out
 }
 
-export function expand(text: string, by: 'path' | 'tab'): string {
+// Só agrupa vizinhos. Uma linha não reconhecida encerra o grupo.
+function directories(lines: string[]): string[] {
+  const out: string[] = []
+  let current = ''
+  for (const line of lines) {
+    const end = line.lastIndexOf('/') + 1
+    const dir = end && end < line.length && !/[:\x00-\x1f"\\]|^[-\s]/.test(line) ? line.slice(0, end) : ''
+    if (dir !== current) out.push(dir ? `${HEAD} ${dir}` : HEAD)
+    current = dir
+    out.push(line.slice(dir.length))
+  }
+  return out
+}
+
+export function expand(text: string, by: 'path' | 'tab' | 'directory'): string {
   const out: string[] = []
   let current = ''
   for (const l of text.split('\n')) {
     if (l === HEAD) current = '' // fim do grupo
     else if (l.startsWith(`${HEAD} `)) current = l.slice(2)
     else if (!current) out.push(l)
+    else if (by === 'directory') out.push(current + l)
     else if (by === 'tab') out.push(`${current}\t${l}`)
     else { const m = NUMBERED.exec(l); out.push(m ? current + m[0].slice(-1) + l : l) }
   }
   return out.join('\n')
 }
 
-export function group(text: string, by: 'path' | 'tab'): string | null {
+export function group(text: string, by: 'path' | 'tab' | 'directory'): string | null {
   const lines = text.split('\n')
-  const packed = (by === 'path' ? groupPath(lines) : groupTab(lines)).join('\n')
+  const packed = (by === 'directory' ? directories(lines) : by === 'path' ? groupPath(lines) : groupTab(lines)).join('\n')
   return packed.length < text.length && expand(packed, by) === text ? packed : null
 }

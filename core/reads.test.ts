@@ -12,7 +12,7 @@ test('só leitura completa é deduplicável', () => {
 
 test('stub só com arquivo igual e leitura ainda no contexto', () => {
   const sig = readSig({ size: 10, mtimeMs: 1_000.7 })
-  expect(sig).toBe('10:1000')
+  expect(sig).toBe('10:1000.7')
   expect(decideRead(rec('a', sig), sig, true)).toBe('stub')
   expect(decideRead(rec('a', sig), sig, false)).toBe('read') // compactada: não há o que apontar
   expect(decideRead(rec('a', '10:2'), sig, true)).toBe('read') // mudou

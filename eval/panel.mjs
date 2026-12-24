@@ -1,20 +1,10 @@
 // Custo de montar o painel (modelo + linhas), sem o motor: tempo por desenho, tamanho e memória. Local e grátis.
 //
 //   node --expose-gc eval/panel.mjs [dir-do-core]
-import { existsSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import './load.mjs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-registerHooks({
-  resolve(spec, ctx, next) {
-    if (spec.startsWith('.') && ctx.parentURL) {
-      const p = resolve(dirname(fileURLToPath(ctx.parentURL)), `${spec}.ts`)
-      if (existsSync(p)) return next(pathToFileURL(p).href, ctx)
-    }
-    return next(spec, ctx)
-  },
-})
 const dir = process.argv[2] ? resolve(process.argv[2]) : join(dirname(fileURLToPath(import.meta.url)), '../core')
 const c = await import(pathToFileURL(join(dir, 'index.ts')).href)
 

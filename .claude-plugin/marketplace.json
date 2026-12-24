@@ -1,5 +1,6 @@
 {
   "name": "model-autoswitch",
+  "metadata": { "description": "Roteamento local de modelos para Claude Code." },
   "owner": { "name": "Claudio Lino" },
   "plugins": [{ "name": "model-autoswitch", "source": "./" }]
 }

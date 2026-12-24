@@ -15,13 +15,15 @@ export function statsText(s: State, cfg: Config, events: readonly LiveEvent[]): 
   return [
     `AUTOSWITCH · ${cfg.mode.toUpperCase()} · referência ${cfg.baselineTier}`,
     `turnos medidos: ${turns} (haiku ${s.turnsByTier.haiku}, sonnet ${s.turnsByTier.sonnet}, opus ${s.turnsByTier.opus})`,
-    `trocas feitas: ${s.switches} (${rate(s.switches)} dos turnos)`,
+    `trocas solicitadas: ${s.switches} (${rate(s.switches)} dos turnos)`,
+    `eventos recentes (${events.length}):`,
     `trocas recomendadas e não feitas: ${count('MODEL_RECOMMENDED')}`,
     `retidas: ${count('MODEL_RETAINED')} · proteção de cache: ${count('CACHE_PROTECTED')} · trocas confirmadas: ${count('MODEL_SWITCH_CONFIRMED')} · falhas: ${count('MODEL_SWITCH_FAILED')}`,
     `escolhas suas (troca manual): ${count('MANUAL_OVERRIDE')} · compactações vistas: ${count('CONTEXT_COMPACTED')}`,
-    `custo real: ${usd(s.costUsd)} + classificador ${usd(s.classifierUsd)} + manutenção de cache ${usd(s.keep.usd)} (evitou ${usd(s.keep.avoidedUsd)})`,
+    `equivalente API: ${usd(s.costUsd)} + classificador US$ ${s.classifierUsd.toFixed(5)} + manutenção de cache US$ ${s.keep.usd.toFixed(4)} (evitou ${usd(s.keep.avoidedUsd)})`,
     `trocas com cache reaproveitado: ${s.warmSwitches} · com reescrita: ${s.coldSwitches}`,
     `efeito do plugin: ${usd(pluginSavedUsd(s))} · contra ${cfg.baselineTier} fixo: ${usd(savedUsd(s))}`,
+    `subagentes à parte: ${s.agentTokens} tokens, ${usd(s.agentUsd)} · sem preço: ${s.unpriced} passos e ${s.unknownClassifications} classificações`,
     'preço de lista sobre tokens reais; não é fatura',
   ].join('\n')
 }

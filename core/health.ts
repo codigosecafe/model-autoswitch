@@ -23,7 +23,7 @@ const HEAVY = 0.1
 export function contextHealth(b: Breakdown | undefined): Health | undefined {
   if (!b) return undefined
   // Espaço livre e reserva de autocompactação ocupam a janela, mas não são enviados.
-  const rows = b.categories.filter(c => c.tokens > 0 && !c.isDeferred && !/free|livre|buffer/i.test(`${c.kind ?? ''} ${c.name}`)).sort((x, y) => y.tokens - x.tokens)
+  const rows = b.categories.filter(c => c.tokens > 0 && !c.isDeferred && c.kind !== 'deferred' && !/free|livre|buffer/i.test(`${c.kind ?? ''} ${c.name}`)).sort((x, y) => y.tokens - x.tokens)
   const total = rows.reduce((a, c) => a + c.tokens, 0)
   if (!total) return undefined
   const memory = (b.memoryFiles ?? []).reduce((a, m) => a + m.tokens, 0)

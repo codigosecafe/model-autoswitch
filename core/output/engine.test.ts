@@ -172,3 +172,22 @@ test('mesma entrada, mesma saída; e a saída reduzida não é reduzida de novo'
   expect(optimizeOutput(f.command, f.output)!.text).toBe(a.text)
   expect(optimizeOutput(f.command, a.text)).toBe(null)
 })
+
+test('um visto de sucesso não oculta aviso nem erro explícito e conteúdo binário passa intacto', () => {
+  const ok = '✓ successful case\n'.repeat(40)
+  const warning = '✓ warning: invalid config'
+  expect(optimizeOutput('npm test', ok + warning)?.text.includes(warning)).toBe(true)
+  expect(optimizeOutput('npm test', ok + '\0')).toBe(null)
+})
+
+test('listagem com espaços, erro e mudança de diretório é reversível', () => {
+  const raw = [fx('files').output, 'find: ./privado: Permission denied', './outro/item com espaço', ''].join('\n')
+  for (const command of ['find . -type f', 'rg --files', 'git ls-files', 'cd repo && find . -type f | head -100']) {
+    const r = optimizeOutput(command, raw)!
+    expect(expand(r.text.slice(r.text.indexOf('\n') + 1), 'directory')).toBe(raw)
+    expect(r.text.includes('find: ./privado: Permission denied')).toBe(true)
+  }
+  for (const command of ['git ls-files -z', 'find . -exec echo {} +', 'find . | awk x', 'find .; cat x', 'rg --files --json']) {
+    expect(optimizeOutput(command, raw)).toBe(null)
+  }
+})
