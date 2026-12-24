@@ -7,6 +7,7 @@ import { keepNetUsd, overheadUsd, pluginSavedUsd, savedUsd, savingsByStrategy } 
 import { contextHealth, type Breakdown } from './health'
 import type { PriceTable } from './pricing'
 import { tierOf } from './decide'
+import { speech } from './voice'
 import { savePercent, type EventType, type LiveEvent } from './live'
 
 export const TABS = ['overview', 'routing', 'cache', 'context', 'tools', 'finops', 'settings'] as const
@@ -158,7 +159,8 @@ const spark = (xs: readonly number[]): string => {
 }
 
 function switchRows(r: SwitchRecord | null): PanelRow[] {
-  if (!r) return [line('última troca: nenhuma confirmada')]
+  // Sem requisição anterior não há custo de troca a mostrar; a decisão já foi contada na fala.
+  if (!r) return []
   return [
     line(`última troca: ${clock(r.at)} ${r.from} → ${r.to}`),
     note(`motivo: ${why(r.reason)}`),
@@ -174,7 +176,12 @@ function windowRow(s: State): PanelRow {
 
 const STRATEGY_NAME = { routing: 'troca de modelo', classifier: 'classificador', cacheAvoided: 'reescritas de cache evitadas', cachePings: 'pings de cache' } as const
 
-function overview({ s, cfg, breakdown }: PanelInput): PanelRow[] {
+/** A mais nova sem hora; as anteriores com ela. Em painel baixo, só a mais nova. */
+const talk = ({ s, cfg, events, rows }: PanelInput): PanelRow[] =>
+  speech(s, cfg, events, rows < 20 ? 1 : 3).map((x, i) => line(`${i === 0 || x.at === null ? '⚡' : clock(x.at).slice(0, 5)} ${x.text}`, 'warn'))
+
+function overview(input: PanelInput): PanelRow[] {
+  const { s, cfg, breakdown } = input
   const net = pluginSavedUsd(s)
   const share = savePercent(net, s.sessionUsd)
   const by = savingsByStrategy(s)
@@ -182,6 +189,8 @@ function overview({ s, cfg, breakdown }: PanelInput): PanelRow[] {
   const tips = contextHealth(breakdown)?.tips ?? []
   return [
     title(`AUTOSWITCH · ${cfg.mode.toUpperCase()}`),
+    ...talk(input),
+    GAP,
     line(`modelo ativo: ${s.route ?? s.sessionModel ?? 'indisponível'}`),
     ...(s.route ? [note(`você escolheu: ${s.sessionModel ?? 'indisponível'}`)] : []),
     ...(advice(s) ? [line(`recomendado: ${advice(s)}`, 'warn')] : []),

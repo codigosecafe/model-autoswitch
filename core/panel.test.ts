@@ -25,7 +25,7 @@ test('sem dados, toda aba desenha e nenhuma mostra NaN ou undefined', () => {
     expect(out.length > 0).toBe(true)
     expect(/NaN|undefined|null|Infinity/.test(out)).toBe(false)
   }
-  has(text('overview'), 'contexto: indisponível', 'lido do cache na última requisição: indisponível', 'nenhuma confirmada')
+  has(text('overview'), 'contexto: indisponível', 'lido do cache na última requisição: indisponível', 'Ainda não avaliei nenhum pedido')
   has(text('tools'), 'lendo a composição')
 })
 

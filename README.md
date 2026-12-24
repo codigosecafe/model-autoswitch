@@ -62,7 +62,7 @@ A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AU
 
 | Aba | Responde |
 | --- | --- |
-| Overview | quanto gastei, quanto economizei, por que o modelo mudou e o que isso custou no cache |
+| Overview | em amarelo, o autoswitch conta as últimas decisões e o motivo de cada uma; quanto gastei, quanto economizei, por que o modelo mudou e o que isso custou no cache |
 | Routing | decisão atual, contagens da sessão e histórico com motivo |
 | Cache | cache de cada modelo, prazo, custo de reconstruir, AutoKeepwarm, impacto da última troca |
 | Context | uso da janela, crescimento por turno, o que é enviado, memória permanente, desperdícios |
