@@ -74,3 +74,26 @@ test('an older saved state is completed with the new fields', async () => {
   expect(s.route).toBe(null)
   expect(pluginSavedUsd(s)).toBe(0)
 })
+
+test('a consulta no Haiku conta o que a volta ainda vai escrever', () => {
+  const s = { contextTokens: 50_000, cacheWarm: true, cacheTtl: '1h' as const, turns: 1 }
+  const oneWay = expectedSaving('sonnet', 'haiku', s, DEFAULT_PRICES)
+  const round = expectedSaving('sonnet', 'haiku', { ...s, returns: true }, DEFAULT_PRICES)
+  expect(round < oneWay).toBe(true)
+  // Com a origem fria, adiar a escrita do contexto não é economia.
+  const cold = expectedSaving('sonnet', 'haiku', { ...s, cacheWarm: false, returns: true }, DEFAULT_PRICES)
+  expect(Math.abs(cold - round) < 0.06).toBe(true)
+})
+
+test('contexto que o Haiku achou pronto não vira prejuízo da volta', () => {
+  // Medido em sessão real: o Haiku abriu a conversa lendo cache de outra sessão, e o Sonnet, ao voltar, não tinha nada.
+  const use = (read: number, write: number) => ({ input_tokens: 2, output_tokens: 100, cache_read_input_tokens: read, cache_creation_input_tokens: write, ephemeral_1h_input_tokens: write })
+  const base = { session: 'sonnet' as const, baseline: 'opus' as const, isFirst: true }
+  const one = addStep(initialState(), { ...base, usage: use(49_000, 1_000), used: 'haiku', cacheWarm: false, routed: true })
+  const two = addStep(one, { ...base, usage: use(0, 51_000), used: 'sonnet', cacheWarm: true, routed: false })
+  expect(pluginSavedUsd(two) > 0).toBe(true)
+  // Quando o Haiku é que escreveu o contexto, a escrita do Sonnet já foi contada, e a volta custa de novo.
+  const wrote = addStep(initialState(), { ...base, usage: use(0, 50_000), used: 'haiku', cacheWarm: false, routed: true })
+  const back = addStep(wrote, { ...base, usage: use(0, 51_000), used: 'sonnet', cacheWarm: true, routed: false })
+  expect(Math.abs(pluginSavedUsd(back)) < 0.02).toBe(true)
+})

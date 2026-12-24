@@ -25,7 +25,7 @@ test('sem dados, toda aba desenha e nenhuma mostra NaN ou undefined', () => {
     expect(out.length > 0).toBe(true)
     expect(/NaN|undefined|null|Infinity/.test(out)).toBe(false)
   }
-  has(text('overview'), 'contexto: indisponível', 'lido do cache na última requisição: indisponível', 'nenhuma confirmada')
+  has(text('overview'), 'contexto: indisponível', 'modelo indisponível', 'Ainda não avaliei nenhum pedido')
   has(text('tools'), 'lendo a composição')
 })
 
@@ -107,4 +107,14 @@ test('Tools mostra a redução de saída só quando ela foi lida', () => {
   has(text('tools', { output }), 'SAÍDA DE COMANDOS · redução só medindo (dry-run)')
   expect(text('tools').includes('SAÍDA DE COMANDOS')).toBe(false)
   expect(text('overview', { output }).includes('SAÍDA DE COMANDOS')).toBe(false)
+})
+
+test('Overview em barras: compara com e sem o plugin e o texto é a soma dos trechos', () => {
+  const s: State = { ...initialState(), sessionModel: 'claude-opus-5-6', route: 'haiku', turns: 4, turnsByTier: { haiku: 3, sonnet: 0, opus: 1 }, costUsd: 1, sessionUsd: 4, window: 1000, last: { tier: 'haiku', context: 500, routed: true, cache: 0.9 } }
+  const rows = tabRows('overview', input({ s }))
+  for (const r of rows) if (r.parts) expect(r.parts.map(p => p.text).join('')).toBe(r.text)
+  has(rows.map(r => r.text).join('\n'), '● Haiku no lugar do Opus', 'US$ 3.00 a menos (75%)', '████░░░░░░░░░░░░ US$ 1.00 com o plugin', '████████████████ US$ 4.00 sem o plugin', '████████░░░░░░░░ 50% da janela', '3 Haiku')
+  const loss = tabRows('overview', input({ s: { ...s, sessionUsd: 0.5 } }))
+  has(loss.map(r => r.text).join('\n'), 'a mais (100%)', '████████░░░░░░░░ US$ 0.50 sem o plugin')
+  expect(loss.some(r => r.parts?.some(p => p.tone === 'bad'))).toBe(true)
 })

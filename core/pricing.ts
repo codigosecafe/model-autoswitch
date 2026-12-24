@@ -69,11 +69,12 @@ export function priceAt(tier: Tier, promptTokens: number, prices: PriceTable): P
   }
 }
 
-export type SwitchScenario = { contextTokens: number; cacheWarm: boolean; cacheTtl: '5m' | '1h'; turns: number; /** Tokens que o destino ainda tem em cache. */ targetWarm?: number }
+export type SwitchScenario = { contextTokens: number; cacheWarm: boolean; cacheTtl: '5m' | '1h'; turns: number; /** Tokens que o destino ainda tem em cache. */ targetWarm?: number; /** A conversa volta a `from` depois: ele ainda vai escrever o que não viu. */ returns?: boolean }
 
 /**
  * Economia líquida esperada ao trocar de `from` para `to` por `turns` prompts (negativa = prejuízo).
- * Conta a saída, a releitura do contexto a cada requisição e a reescrita, no destino, do que ele não tem em cache.
+ * Conta a saída, a releitura do contexto a cada requisição, a reescrita, no destino, do que ele não tem em cache
+ * e, numa consulta com volta marcada, o que a origem terá de escrever ao voltar.
  */
 export function expectedSaving(from: Tier, to: Tier, s: SwitchScenario, prices: PriceTable): number {
   const cost = (tier: Tier, warm: number): number => {
@@ -84,5 +85,9 @@ export function expectedSaving(from: Tier, to: Tier, s: SwitchScenario, prices: 
     const reads = (requests - 1) * s.contextTokens * p.cacheRead
     return (first + reads + requests * (OUT_TOKENS * p.output + NEW_TOKENS * write)) / 1e6
   }
-  return cost(from, s.cacheWarm ? s.contextTokens : 0) - cost(to, Math.min(s.targetWarm ?? 0, s.contextTokens))
+  const requests = Math.max(1, s.turns * STEPS)
+  const unseen = (s.cacheWarm ? 0 : s.contextTokens) + requests * (NEW_TOKENS + OUT_TOKENS)
+  const p = priceAt(from, s.contextTokens, prices)
+  const back = s.returns ? (unseen * (s.cacheTtl === '1h' ? p.cacheWrite1h : p.cacheWrite)) / 1e6 : 0
+  return cost(from, s.cacheWarm ? s.contextTokens : 0) - cost(to, Math.min(s.targetWarm ?? 0, s.contextTokens)) - back
 }

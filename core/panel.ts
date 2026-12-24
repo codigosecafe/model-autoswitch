@@ -7,6 +7,7 @@ import { keepNetUsd, overheadUsd, pluginSavedUsd, savedUsd, savingsByStrategy } 
 import { contextHealth, type Breakdown } from './health'
 import type { PriceTable } from './pricing'
 import { tierOf } from './decide'
+import { speech } from './voice'
 import { savePercent, type EventType, type LiveEvent } from './live'
 
 export const TABS = ['overview', 'routing', 'cache', 'context', 'tools', 'finops', 'settings'] as const
@@ -47,8 +48,9 @@ export type PanelInput = {
   compact?: boolean
 }
 
-export type Tone = 'title' | 'good' | 'warn' | 'bad'
-export type PanelRow = { text: string; dim?: boolean; tone?: Tone }
+export type Tone = 'title' | 'good' | 'warn' | 'bad' | 'info' | 'strong' | 'faint'
+/** `parts` pinta trechos da linha; `text` é sempre a linha inteira. */
+export type PanelRow = { text: string; dim?: boolean; tone?: Tone; parts?: { text: string; tone: Tone }[] }
 
 const many = (n: number, one: string, more: string): string => `${n} ${n === 1 ? one : more}`
 const usd = (x: number): string => Math.abs(x) > 0 && Math.abs(x) < 0.1 ? fine(x) : `US$ ${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`
@@ -124,6 +126,7 @@ export const keepText = (s: State, policy: Policy, day: DayLedger, now: number, 
 
 // ---------------------------------------------------------------- abas
 
+const rich = (...parts: [string, Tone][]): PanelRow => ({ text: parts.map(p => p[0]).join(''), parts: parts.map(([text, tone]) => ({ text, tone })) })
 const title = (text: string): PanelRow => ({ text, tone: 'title' })
 const note = (text: string): PanelRow => ({ text: `  ${text}`, dim: true })
 const line = (text: string, tone?: Tone): PanelRow => ({ text: `  ${text}`, tone })
@@ -158,7 +161,8 @@ const spark = (xs: readonly number[]): string => {
 }
 
 function switchRows(r: SwitchRecord | null): PanelRow[] {
-  if (!r) return [line('última troca: nenhuma confirmada')]
+  // Sem requisição anterior não há custo de troca a mostrar; a decisão já foi contada na fala.
+  if (!r) return []
   return [
     line(`última troca: ${clock(r.at)} ${r.from} → ${r.to}`),
     note(`motivo: ${why(r.reason)}`),
@@ -174,29 +178,51 @@ function windowRow(s: State): PanelRow {
 
 const STRATEGY_NAME = { routing: 'troca de modelo', classifier: 'classificador', cacheAvoided: 'reescritas de cache evitadas', cachePings: 'pings de cache' } as const
 
-function overview({ s, cfg, breakdown }: PanelInput): PanelRow[] {
+/** A mais nova sem hora; as anteriores com ela. Em painel baixo, só a mais nova. */
+const talk = ({ s, cfg, events, rows }: PanelInput): PanelRow[] =>
+  speech(s, cfg, events, rows < 20 ? 1 : 3).map((x, i) => line(`${i === 0 || x.at === null ? '⚡' : clock(x.at).slice(0, 5)} ${x.text}`, 'warn'))
+
+const MODEL: Record<Tier, string> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' }
+/** Barra primeiro e texto depois: alinha também onde a letra não é de largura fixa. */
+const meter = (share: number, tone: Tone, value: string, label: string): PanelRow =>
+  rich(['  ' + gauge(share), tone], [` ${value} `, 'strong'], [label, 'faint'])
+
+function overview(input: PanelInput): PanelRow[] {
+  const { s, cfg, breakdown } = input
   const net = pluginSavedUsd(s)
+  const without = s.costUsd + overheadUsd(s) + net
   const share = savePercent(net, s.sessionUsd)
+  const top = Math.max(without, s.costUsd + overheadUsd(s), 1e-9)
   const by = savingsByStrategy(s)
   const best = by.routing >= by.cacheAvoided + by.cachePings ? (['routing', by.routing] as const) : (['cacheAvoided', by.cacheAvoided + by.cachePings] as const)
+  const chosen = tierOf(s.sessionModel ?? undefined)
+  const active = s.route ?? chosen
+  const window = s.last && s.window ? s.last.context / s.window : null
+  const cached = s.last?.cache ?? null
+  const turns = Math.max(1, ...TIERS.map(t => s.turnsByTier[t]))
   const tips = contextHealth(breakdown)?.tips ?? []
   return [
-    title(`AUTOSWITCH · ${cfg.mode.toUpperCase()}`),
-    line(`modelo ativo: ${s.route ?? s.sessionModel ?? 'indisponível'}`),
-    ...(s.route ? [note(`você escolheu: ${s.sessionModel ?? 'indisponível'}`)] : []),
+    rich(['AUTOSWITCH', 'title'], [` · ${cfg.mode.toUpperCase()}`, cfg.mode === 'auto' ? 'good' : cfg.mode === 'off' ? 'bad' : 'warn']),
+    rich(['  ● ', 'title'], [active ? MODEL[active] : (s.sessionModel ?? 'modelo indisponível'), 'strong'], [s.route && chosen ? ` no lugar do ${MODEL[chosen]}` : s.sessionModel ? ' · sua escolha' : '', 'faint']),
     ...(advice(s) ? [line(`recomendado: ${advice(s)}`, 'warn')] : []),
-    ...switchRows(s.lastSwitch),
     GAP,
-    title('CUSTO (preço de lista, não é fatura)'),
-    line(`consumo: ${usd(s.costUsd)} em ${many(s.turns, 'turno', 'turnos')}`),
-    line(`economia líquida: ${usd(net)}${share === null ? '' : ` (${Math.round(share)}%)`}`, signed(net)),
-    line(`gasto do próprio plugin: ${fine(overheadUsd(s))}`),
-    ...(best[1] > 0.0005 ? [line(`o que mais ajudou: ${STRATEGY_NAME[best[0]]}, ${fine(best[1])}`)] : []),
+    ...talk(input),
     GAP,
-    title('CONTEXTO'),
-    windowRow(s),
-    line(`lido do cache na última requisição: ${pct(s.last?.cache ?? null)}`),
-    ...tips.slice(0, 1).map(t => line(t, 'warn')),
+    title('ECONOMIA'),
+    ...(s.turns === 0 ? [line('aparece depois da primeira resposta')] : [
+      rich([`  ${usd(net)}`, signed(net) ?? 'strong'], [Math.abs(net) < 0.0005 ? ' sem diferença até aqui' : net > 0 ? ` a menos${share === null ? '' : ` (${Math.round(share)}%)`}` : ` a mais${share === null ? '' : ` (${Math.round(-share)}%)`}`, 'faint']),
+      meter((s.costUsd + overheadUsd(s)) / top, net < -0.0005 ? 'bad' : 'good', usd(s.costUsd + overheadUsd(s)), `com o plugin, em ${many(s.turns, 'turno', 'turnos')}`),
+      meter(without / top, 'faint', usd(without), 'sem o plugin'),
+      ...(best[1] > 0.0005 ? [note(`o que mais ajudou: ${STRATEGY_NAME[best[0]]}, ${fine(best[1])}`)] : []),
+      note(`preço de lista, não é fatura · o plugin gastou ${fine(overheadUsd(s))}`),
+    ]),
+    GAP,
+    title('CONTEXTO E CACHE'),
+    ...(window === null ? [line('contexto: indisponível até a próxima resposta')] : [meter(window, window > 0.8 ? 'bad' : window > 0.6 ? 'warn' : 'info', `${Math.round(window * 100)}%`, `da janela, ${tokens(s.last!.context)} tokens`)]),
+    ...(cached === null ? [] : [meter(cached, cached < 0.5 ? 'warn' : 'good', pct(cached), 'lido do cache na última requisição')]),
+    ...tips.slice(0, 1).map(t => note(`dica: ${t}`)),
+    ...(s.turns === 0 ? [] : [GAP, title('TURNOS POR MODELO'), ...TIERS.map(t => meter(s.turnsByTier[t] / turns, 'title', String(s.turnsByTier[t]), MODEL[t]))]),
+    ...(s.lastSwitch ? [GAP, title('ÚLTIMA TROCA'), ...switchRows(s.lastSwitch)] : []),
   ]
 }
 

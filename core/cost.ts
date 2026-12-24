@@ -67,6 +67,9 @@ export type Step = {
   isFirst: boolean
 }
 
+/** Contexto que `to` teria em cache se a conversa nunca tivesse saído dele. Só vale descontar o emprestado na primeira volta. */
+const ownPrefix = (s: State, to: Tier): number => Math.max(0, (s.last?.context ?? 0) - (s.caches[to] ? 0 : s.borrowed))
+
 /** Soma uma requisição: custo real, no modelo da sessão (sem o plugin) e no modelo de referência. */
 export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICES): State {
   const u = clean(step.usage)
@@ -74,7 +77,7 @@ export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICE
   const cost = usageCost(u, used, prices)
   // Trocou de modelo com o cache quente: a reescrita é custo da troca, e a referência não a pagaria.
   const switched = s.last !== null && s.last.tier !== used && step.cacheWarm
-  const kept = switched ? withoutRecache(u, s.last!.context) : u
+  const kept = switched ? withoutRecache(u, ownPrefix(s, used)) : u
   // Observado, não previsto: a troca reaproveitou o cache do destino?
   const moved = s.last !== null && s.last.tier !== used
   const hit = moved && u.cache_read_input_tokens >= 0.5 * s.last!.context
@@ -88,6 +91,7 @@ export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICE
     sessionUsd: s.sessionUsd + (plugin ? usageCost(kept, step.session, prices) : cost),
     warmSwitches: s.warmSwitches + (moved && hit ? 1 : 0),
     coldSwitches: s.coldSwitches + (moved && !hit ? 1 : 0),
+    borrowed: s.last === null ? (step.routed ? u.cache_read_input_tokens : 0) : s.borrowed,
     last: { tier: used, context: promptTokens(u), routed: step.routed, cache: cacheShare(u) },
     tally: {
       ...s.tally,
@@ -105,7 +109,7 @@ export function switchRecord(before: State, usage: Usage, to: Tier, at: number, 
   const u = clean(usage)
   return {
     at, from: before.last.tier, to, reason, read: u.cache_read_input_tokens, write: u.cache_creation_input_tokens,
-    recacheUsd: usageCost(u, to, prices) - usageCost(withoutRecache(u, before.last.context), to, prices),
+    recacheUsd: usageCost(u, to, prices) - usageCost(withoutRecache(u, ownPrefix(before, to)), to, prices),
   }
 }
 

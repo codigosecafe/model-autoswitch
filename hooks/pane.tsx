@@ -118,8 +118,8 @@ async function loadDetail($: any): Promise<void> {
   }
 }
 
-const COLOR: Record<Tone, { bold?: boolean; color?: string }> = {
-  title: { bold: true }, good: { color: 'success' }, warn: { color: 'warning' }, bad: { color: 'error' },
+const COLOR: Record<Tone, { bold?: boolean; color?: string; dimColor?: boolean }> = {
+  title: { bold: true, color: 'claude' }, info: { color: 'suggestion' }, strong: { bold: true }, faint: { dimColor: true }, good: { color: 'success' }, warn: { color: 'warning' }, bad: { color: 'error' },
 }
 const POLICY_LABEL: Record<Policy, string> = { off: 'Desligado', adaptive: 'Adaptativo (recomendado)', economic: 'Econômico', continuity: 'Continuidade' }
 const MODES: readonly [Mode, string][] = [['off', 'Desligado'], ['dry-run', 'Só avisa'], ['auto', 'Troca sozinho']]
@@ -174,7 +174,9 @@ export async function renderPane($: any, e: any, base: Config, prices: PriceTabl
             ))}
       </Box>
       <Text> </Text>
-      {rows.map(r => <Text dimColor={r.dim} {...(r.tone ? COLOR[r.tone] : {})}>{r.text || ' '}</Text>)}
+      {rows.map(r => r.parts
+        ? <Text>{r.parts.map(p => <Text {...COLOR[p.tone]}>{p.text}</Text>)}</Text>
+        : <Text dimColor={r.dim} {...(r.tone ? COLOR[r.tone] : {})}>{r.text || ' '}</Text>)}
       {tab === 'settings' ? await settingsControls($, e, base, prices, cfg.mode, policy, prefs) : null}
     </Box>
   )
@@ -189,12 +191,12 @@ async function settingsControls($: any, e: any, base: Config, prices: PriceTable
   return (
     <Box flexDirection="column">
       <Text> </Text>
-      <Text bold>AUTOSWITCH (esta sessão)</Text>
+      <Text {...COLOR.title}>AUTOSWITCH (esta sessão)</Text>
       <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
         {MODES.map(([m, label]) => <Button key={`mode-${m}`} label={mark(m === mode, label)} onPress={() => setMode($, base, prices, m)} />)}
       </Box>
       <Text> </Text>
-      <Text bold>{`AUTOKEEPWARM (${scope === 'global' ? 'todas as sessões' : 'só este projeto'})`}</Text>
+      <Text {...COLOR.title}>{`AUTOKEEPWARM (${scope === 'global' ? 'todas as sessões' : 'só este projeto'})`}</Text>
       <Text dimColor>gasta tokens para manter o cache nas pausas, só quando compensa</Text>
       <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
         {POLICIES.map(p => (
@@ -204,12 +206,12 @@ async function settingsControls($: any, e: any, base: Config, prices: PriceTable
       <Button key="keepwarm-scope" label={scope === 'global' ? 'aplicar só a este projeto' : 'aplicar a todas as sessões'} onPress={() => update($, scopeAtom, s => (s === 'global' ? 'project' : 'global'))} />
       {scope === 'project' ? <Button key="keepwarm-inherit" label="usar a preferência global aqui" onPress={async () => { await setPolicy($, base, prices, null, 'project') }} /> : null}
       <Text> </Text>
-      <Text bold>ORÇAMENTO DIÁRIO DE PINGS (preço de lista)</Text>
+      <Text {...COLOR.title}>ORÇAMENTO DIÁRIO DE PINGS (preço de lista)</Text>
       <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
         {BUDGETS.map(b => <Button key={`budget-${b}`} label={mark((budget ?? base.keepwarmDailyUsd ?? 0) === b, b === 0 ? 'automático' : `US$ ${b}`)} onPress={() => setBudget($, base, prices, b)} />)}
       </Box>
       <Text> </Text>
-      <Text bold>PAINEL</Text>
+      <Text {...COLOR.title}>PAINEL</Text>
       <Button key="panel-auto" label={mark(prefs.auto, 'abrir sozinho em toda sessão')} onPress={() => setPrefs($, { auto: !prefs.auto })} />
       <Button key="panel-compact" label={mark(prefs.compact, 'compacto, sem explicações')} onPress={() => setPrefs($, { compact: !prefs.compact })} />
     </Box>
