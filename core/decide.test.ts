@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { afterPrompt, decide, needsClassifier, onManualSwitch, tierOf } from './decide'
 import { DEFAULT_CONFIG, initialState, type Config, type Input } from './types'
 
-const auto: Config = { ...DEFAULT_CONFIG, mode: 'auto' }
+const auto: Config = { ...DEFAULT_CONFIG, mode: 'auto', useClassifier: true }
 const base = (over: Partial<Input> = {}): Input => ({
   prompt: 'implement the endpoint',
   currentTier: 'opus',
@@ -74,7 +74,7 @@ test('a big warm context blocks a downgrade that would not pay the re-cache', as
   expect(decide(big, { ...auto, expectedTurns: 1 }, initialState()).wouldSwitch).toBe(false)
   expect(decide(big, { ...auto, expectedTurns: 8 }, initialState()).wouldSwitch).toBe(true)
   const strong: Config = { ...auto, expectedTurns: 1, extraRules: [{ pattern: 'implement', tier: 'sonnet', strong: true }] }
-  expect(decide(big, strong, initialState()).wouldSwitch).toBe(true)
+  expect(decide(big, strong, initialState()).wouldSwitch).toBe(false)
 })
 
 test('a big warm context blocks an upgrade above the model the user chose', async () => {
@@ -145,4 +145,17 @@ test('a context too big for haiku keeps sonnet as the floor', async () => {
 test('the haiku floor explains itself in the reason', async () => {
   const d = decide(base({ prompt: 'git status', contextTokens: 300_000 }), auto, initialState())
   expect(d.reason).toMatch(/too big for haiku/)
+})
+
+test('nomes alheios que contêm a família não acionam roteamento', () => {
+  expect(tierOf('custom-opus-proxy')).toBe(undefined)
+  expect(tierOf('us.anthropic.claude-haiku-4-5-v1:0')).toBe('haiku')
+})
+
+test('risco destrutivo vence prefixo leve e cooldown, mas respeita escolha manual', () => {
+  for (const prompt of ['show me a production migration rollback', 'liste os riscos de perda de dados', 'explique o DROP DATABASE']) {
+    const i = base({ prompt, currentTier: 'sonnet', cacheWarm: true, contextTokens: 250_000 })
+    expect(decide(i, auto, { ...initialState(), promptsSinceSwitch: 0 }).target).toBe('opus')
+    expect(decide(i, auto, onManualSwitch(initialState(), auto)).target).toBe('sonnet')
+  }
 })

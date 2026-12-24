@@ -1,5 +1,7 @@
 # Capacidades verificadas
 
+Revisão de 24/12 em `docs/audit/model-autoswitch-audit.md`. No CLI real com transporte local, `turn.step` alterou o primeiro pedido e `complete` incluiu a conversa. Houve 48 incrementos condicionais em 48 tentativas lógicas. O servidor simulado não comprova hit. O painel abriu no terminal real e o Desktop continua validado só pelo kit. As sondas abaixo são históricas.
+
 Conferido em 2026-12-23 com Claude Code 2.1.354 e codex-cli 0.166.0. Reverificar em versões novas; os tipos em `.claude-plugin/types/` podem estar atrasados.
 
 ## Claude Code
@@ -65,5 +67,5 @@ Verificado em Claude Code 2.1.354, em sessões reais de terminal (pty com emulad
 ## Subcomandos de leitura do /autoswitch
 
 - `stats`, `history`, `context`, `config` e `report` leem só o estado e os eventos gravados. Não mudam o modo, não chamam modelo e não gravam arquivo.
-- `report` devolve Markdown no próprio retorno do comando. Gravar em arquivo não foi implementado: não há confirmação de que `$.fs` aceita escrita neste build.
+- `report` devolve Markdown no próprio retorno do comando. Exportação para arquivo não implementada. A sonda local escreveu via `$.fs.write` apenas em pasta descartável.
 - Cobertos por testes puros (`core/views.test.ts`) e por teste de ferramenta (`hooks/views.test.ts`). Não verificados numa sessão real.

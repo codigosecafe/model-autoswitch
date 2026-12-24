@@ -89,3 +89,20 @@ test('subagente também recebe a saída reduzida, sem US$ inventado', { options:
   expect(r.result.stdout.includes('30 linhas omitidas')).toBe(true)
   expect(await view($)).toMatch(/US\$ 0\.0000/)
 })
+
+test('exitCode não zero sem isError também preserva a saída', { options: { mode: 'auto' } }, async ($: any, on: any) => {
+  const w = engine(on, { exitCode: 2 })
+  const out = await bash($)
+  expect(out.result.stdout).toBe(NOISE)
+  expect(out.result.exitCode).toBe(2)
+  expect(w.runs.length).toBe(1)
+})
+
+test('lista de diretórios chega agrupada no retorno original de Bash', { options: { mode: 'auto' } }, async ($: any, on: any) => {
+  const stdout = Array.from({ length: 45 }, (_, i) => 'packages/features/orders/view/item' + i + '.ts').join('\n')
+  const w = engine(on, { stdout })
+  const out = await bash($, 'git ls-files')
+  expect(out.result.stdout).toMatch(/▸ packages\/features\/orders\/view\//)
+  expect(out.result.stdout.includes('item44.ts')).toBe(true)
+  expect(w.runs.length).toBe(1)
+})

@@ -6,7 +6,7 @@ import { TIERS, type Config, type Decision, type Input, type State, type Tier } 
 /** Nível de um id de modelo (`claude-sonnet-5-5`, `sonnet`, ...); undefined se desconhecido. */
 export function tierOf(modelId: string | undefined): Tier | undefined {
   const id = (modelId ?? '').toLowerCase()
-  return TIERS.find(t => id.includes(t))
+  return TIERS.find(t => id === t || id.startsWith(t + '[') || id.includes('claude-' + t) || id.includes('claude-3-5-' + t) || id.includes('claude-3-' + t))
 }
 
 const rank = (t: Tier): number => TIERS.indexOf(t)
@@ -47,7 +47,7 @@ export function decide(
   let target: Tier
   let source: Decision['source']
   let why: string
-  if (!hit && isContinuation(input.prompt)) {
+  if (!hit && (isContinuation(input.prompt) || isRework(input.prompt))) {
     target = task
     source = 'none'
     why = 'continuation: same task'
@@ -120,7 +120,7 @@ export function decide(
     prices,
   )
   const big = input.cacheWarm && input.contextTokens > cfg.contextLimit && kind === 'COLD_SWITCH'
-  if (!strong && !protectsQuality && (goingUp ? big : saving <= 0)) {
+  if (goingUp ? !protectsQuality && big : saving <= 0 || !Number.isFinite(saving)) {
     return { ...keep(current, `context ${Math.round(input.contextTokens / 1000)}k ${input.cacheWarm ? 'warm' : 'cold'}: switch not worth it`), source }
   }
 
@@ -157,9 +157,9 @@ export function midTurnUpgrade(prompt: string, route: Tier, session: Tier, cfg: 
 /** O adaptador deve rodar o classificador? Só se nenhuma regra decide e ele está ligado. */
 export const needsClassifier = (prompt: string, cfg: Config): boolean =>
   cfg.mode !== 'off' &&
-  cfg.useClassifier &&
+  cfg.useClassifier && cfg.minTier !== cfg.maxTier &&
   matchRules(prompt, cfg.extraRules) === undefined &&
-  !isContinuation(prompt)
+  !isContinuation(prompt) && !isRework(prompt)
 
 /** A política queria trocar e uma trava segurou. */
 export const isHeld = (d: Pick<Decision, 'wouldSwitch' | 'reason'>): boolean =>

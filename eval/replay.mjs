@@ -5,22 +5,11 @@
 //
 // ESTIMATIVA: supõe que outro modelo gastaria os mesmos tokens e passos. Não mede qualidade.
 // O classificador não roda aqui (enviaria seus prompts de novo): as políticas são avaliadas só com regras.
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import './load.mjs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-
-// O core importa './types' sem extensão; o Node precisa do .ts.
-registerHooks({
-  resolve(spec, ctx, next) {
-    if (spec.startsWith('.') && ctx.parentURL) {
-      const p = resolve(dirname(fileURLToPath(ctx.parentURL)), `${spec}.ts`)
-      if (existsSync(p)) return next(pathToFileURL(p).href, ctx)
-    }
-    return next(spec, ctx)
-  },
-})
 
 const here = dirname(fileURLToPath(import.meta.url))
 const args = process.argv.slice(2)
@@ -34,14 +23,8 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-const TIERS = ['haiku', 'sonnet', 'opus']
-const tierOf = m => TIERS.find(t => (m ?? '').includes(t))
-// Tabela própria (lista, conferida em 2026-12-23), para todas as políticas serem julgadas pela mesma régua.
-const P = { opus: [4, 20, 0.2, 8], sonnet: [2, 10, 0.1, 4], haiku: [0.1, 0.5, 0.01, 0.2] } // in, out, read, write 1h
-const price = (t, i, o, r, w) => {
-  const k = t === 'haiku' && i + r + w > 100_000 ? 5 : 1
-  return (k * (i * P[t][0] + o * P[t][1] + r * P[t][2] + w * P[t][3])) / 1e6
-}
+const { TIERS, tierOf, usageCost } = await import('../core/index.ts')
+const price = (t, i, o, r, w) => usageCost({ input_tokens: i, output_tokens: o, cache_read_input_tokens: r, cache_creation_input_tokens: w, ephemeral_1h_input_tokens: w }, t)
 
 // ---- leitura: sessões = [{first, turns:[{text, at, steps:[{at,in,out,read,write,tier}]}]}]
 const root = join(homedir(), '.claude/projects')
@@ -106,7 +89,7 @@ function simulate(session, pick) {
       const read = c && s.at - c.at < 3600e3 ? Math.min(c.n, total - s.in) : 0
       usd += price(tier, s.in, s.out, read, total - s.in - read)
       by[tier]++
-      cache[tier] = { n: total, at: s.at }
+      cache[tier] = { n: total - s.in, at: s.at }
       prev = { tier: s.tier, total }
       ctx = total
       last = s.at

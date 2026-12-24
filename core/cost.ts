@@ -1,4 +1,4 @@
-import { DEFAULT_PRICES, priceAt, type PriceTable } from './pricing'
+import { DEFAULT_PRICES, priceAt, pricesForModel, type PriceTable } from './pricing'
 import { TRAIL_CAP, type State, type SwitchRecord, type Tier } from './types'
 import { cacheShare } from './live'
 
@@ -54,6 +54,8 @@ export function withoutRecache(u: Usage, cachedTokens: number): Usage {
 
 export type Step = {
   usage: Usage
+  model?: string
+  sessionModel?: string
   /** Modelo que respondeu. */
   used: Tier
   /** Modelo que o usuário escolheu na sessão. */
@@ -68,31 +70,32 @@ export type Step = {
 }
 
 /** Contexto que `to` teria em cache se a conversa nunca tivesse saído dele. Só vale descontar o emprestado na primeira volta. */
-const ownPrefix = (s: State, to: Tier): number => Math.max(0, (s.last?.context ?? 0) - (s.caches[to] ? 0 : s.borrowed))
+const ownPrefix = (s: State, to: Tier): number => Math.max(0, (s.last ? s.caches[s.last.tier]?.tokens ?? s.last.context : 0) - (s.caches[to] ? 0 : s.borrowed))
 
 /** Soma uma requisição: custo real, no modelo da sessão (sem o plugin) e no modelo de referência. */
 export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICES): State {
   const u = clean(step.usage)
   const { used } = step
-  const cost = usageCost(u, used, prices)
+  const cost = usageCost(u, used, pricesForModel(step.model, used, prices))
   // Trocou de modelo com o cache quente: a reescrita é custo da troca, e a referência não a pagaria.
   const switched = s.last !== null && s.last.tier !== used && step.cacheWarm
   const kept = switched ? withoutRecache(u, ownPrefix(s, used)) : u
   // Observado, não previsto: a troca reaproveitou o cache do destino?
   const moved = s.last !== null && s.last.tier !== used
-  const hit = moved && u.cache_read_input_tokens >= 0.5 * s.last!.context
-  const plugin = step.routed || (switched && s.last!.routed)
+  const hit = moved && s.last!.context > 0 && u.cache_read_input_tokens >= 0.5 * s.last!.context
+  const plugin = step.routed || (switched && s.last!.routed && used === step.session && s.last!.sessionModel === step.sessionModel)
   return {
     ...s,
     turns: s.turns + (step.isFirst ? 1 : 0),
     turnsByTier: step.isFirst ? { ...s.turnsByTier, [used]: s.turnsByTier[used] + 1 } : s.turnsByTier,
     costUsd: s.costUsd + cost,
+    costByTier: { ...s.costByTier, [used]: s.costByTier[used] + cost },
     baselineUsd: s.baselineUsd + usageCost(kept, step.baseline, prices),
-    sessionUsd: s.sessionUsd + (plugin ? usageCost(kept, step.session, prices) : cost),
+    sessionUsd: s.sessionUsd + (plugin ? usageCost(kept, step.session, pricesForModel(step.sessionModel, step.session, prices)) : cost),
     warmSwitches: s.warmSwitches + (moved && hit ? 1 : 0),
     coldSwitches: s.coldSwitches + (moved && !hit ? 1 : 0),
     borrowed: s.last === null ? (step.routed ? u.cache_read_input_tokens : 0) : s.borrowed,
-    last: { tier: used, context: promptTokens(u), routed: step.routed, cache: cacheShare(u) },
+    last: { tier: used, sessionModel: step.sessionModel, context: promptTokens(u), routed: step.routed, cache: cacheShare(u) },
     tally: {
       ...s.tally,
       input: s.tally.input + u.input_tokens, output: s.tally.output + u.output_tokens,

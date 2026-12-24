@@ -58,7 +58,7 @@ function engine(on: any, o: { stored?: Record<string, unknown>; placed?: boolean
 const start = async ($: any, w: any) => { await $.session.start({ cwd: '/projeto', source: 'startup' }); await w.clock.settle() }
 const turn = async ($: any, w: any, text = 'continue') => {
   await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
-  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: w.model, messageCount: 1 })) void _
+  for await (const _ of $.turn.step({ turnId: 'turn' + (w.seq = (w.seq ?? 0) + 1), index: 0, model: w.model, messageCount: 1 })) void _
   await $.turn.complete({ turnId: 't', answer: 'ok' })
   await w.clock.settle()
 }
@@ -79,6 +79,20 @@ test('toda aba abre no terminal e no Desktop, sem chamada de modelo', async ($: 
     expect((await draw($, surface, pane(120))).includes(mark[tab]!)).toBe(true)
   }
   expect(w.llm).toBe(before)
+})
+
+test('andamento, repetições e respostas aparecem, e o nível muda pelo painel', { options: { mode: 'auto' } }, async ($: any, on: any) => {
+  const w = engine(on)
+  await start($, w)
+  const show = async (tab: string) => { await press($, `tab-${tab}`, 'desktop'); return draw($, 'desktop') }
+  expect((await show('overview')).includes('ANDAMENTO')).toBe(true)
+  expect((await show('tools')).includes('CHAMADAS DE FERRAMENTA')).toBe(true)
+  expect((await show('finops')).includes('RESPOSTAS')).toBe(true)
+  await show('settings')
+  await press($, 'level-compact', 'desktop')
+  expect((await draw($, 'desktop')).includes('● Compacto')).toBe(true)
+  await press($, 'level-inherit', 'desktop')
+  expect((await draw($, 'desktop')).includes('● Automático')).toBe(true)
 })
 
 test('abertura automática: desligada por padrão', async ($: any, on: any) => {
@@ -236,7 +250,7 @@ test('ida e volta: as duas trocas aparecem como confirmadas, uma vez cada', { op
   expect(out.includes('recomendado: igual ao em uso')).toBe(true)
 })
 
-const step = async ($: any, w: any, index = 0) => { for await (const _ of $.turn.step({ turnId: 't', index, model: w.model, messageCount: 1 })) void _ }
+const step = async ($: any, w: any, index = 0) => { for await (const _ of $.turn.step({ turnId: index ? w.stepId : (w.stepId = 'step' + (w.seq = (w.seq ?? 0) + 1)), index, model: w.model, messageCount: 1 })) void _ }
 const AUTO = { options: { mode: 'auto', useClassifier: false } }
 const lastSwitch = async ($: any) => { await press($, 'tab-overview', 'desktop', pane(120)); return draw($, 'desktop', pane(120)) }
 

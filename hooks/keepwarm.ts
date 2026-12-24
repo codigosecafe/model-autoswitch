@@ -4,7 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import {
   POLICIES, addPause, avoidedUsd, cacheStatus, compactAdvice, decideKeep, emptyDay, expiryOf, initialKeep, initialState, isWarmReceipt, normalizeDay, normalizeState,
-  othersHolding, pingPeriod, reserve, tierOf, usageCost, TTL_MS,
+  othersHolding, pingPeriod, pricesForModel, reserve, tierOf, usageCost, TTL_MS,
   type CacheEntry, type Config, type DayLedger, type KeepDecision, type KeepState, type LiveEvent, type Mode, type Pauses, type Policy, type PriceTable, type State, type Tier,
 } from '../core'
 import { effective, emit, plainId } from './state'
@@ -34,6 +34,8 @@ const live = {
   gen: 0,
   busy: false,
   inFlight: false,
+  epoch: 0,
+  flushing: Promise.resolve(),
   /** Totais já somados ao livro do dia. */
   flushed: null as Pick<DayLedger, 'costUsd' | 'sessionUsd' | 'classifierUsd' | 'avoidedUsd'> | null,
 }
@@ -79,20 +81,31 @@ async function dailyAverage($: any, now: number): Promise<number> {
 /** Soma ao livro do dia o que esta sessão gastou desde a última vez. */
 async function flush($: any, s: State, now: number): Promise<void> {
   const total = { costUsd: s.costUsd, sessionUsd: s.sessionUsd, classifierUsd: s.classifierUsd, avoidedUsd: s.keep.avoidedUsd }
-  const from = live.flushed ?? total
-  live.flushed = total
-  const day = await cas($, dayKey(now), raw => {
-    const d = normalizeDay(raw)
-    for (const k of Object.keys(total) as (keyof typeof total)[]) d[k] += Math.max(0, total[k] - from[k])
-    return d
-  })
-  if (day) await update($, dayAtom, () => day)
+  const epoch = live.epoch
+  const previous = live.flushing
+  let unlock!: () => void
+  live.flushing = new Promise<void>(done => { unlock = done })
+  await previous
+  try {
+    if (epoch !== live.epoch) return
+    const from = live.flushed ?? { costUsd: 0, sessionUsd: 0, classifierUsd: 0, avoidedUsd: 0 }
+    const day = await cas($, dayKey(now), raw => {
+      const d = normalizeDay(raw)
+      for (const k of Object.keys(total) as (keyof typeof total)[]) d[k] += Math.max(0, total[k] - from[k])
+      return d
+    })
+    if (day && epoch === live.epoch) {
+      live.flushed = total
+      await update($, dayAtom, () => day)
+    }
+  } finally { unlock() }
 }
 
 /** O estado da sessão pode vir de um processo anterior: só o que vier depois conta para o dia. */
 export async function startKeep($: any, base: Config): Promise<void> {
   disarm()
   live.gen++
+  live.epoch++
   live.busy = false
   const s = normalizeState(await read($, stateAtom))
   live.flushed = { costUsd: s.costUsd, sessionUsd: s.sessionUsd, classifierUsd: s.classifierUsd, avoidedUsd: s.keep.avoidedUsd }
@@ -111,6 +124,7 @@ async function remember($: any, s: State): Promise<void> {
   if (!entry) return
   const id: string = await $.session.id()
   await cas($, SEEN, raw => {
+    if (((raw as Record<string, CacheEntry> | undefined)?.[id]?.at ?? -Infinity) > entry.at) return undefined
     const all = Object.entries({ ...(raw as Record<string, CacheEntry> | undefined), [id]: entry })
     return Object.fromEntries(all.sort((a, b) => b[1].at - a[1].at).slice(0, SEEN_MAX))
   })
@@ -120,8 +134,8 @@ async function remember($: any, s: State): Promise<void> {
 export async function recall($: any): Promise<void> {
   if (normalizeState(await read($, stateAtom)).last) return
   const entry = ((await $.store.get(SEEN)) as Record<string, CacheEntry> | undefined)?.[await $.session.id()]
-  const tier = entry && tierOf(entry.model)
-  if (!entry || !tier) return
+  const tier = entry && typeof entry.model === 'string' && tierOf(entry.model)
+  if (!entry || !tier || cacheStatus(entry, await $.clock.now()) === 'unknown') return
   await update($, stateAtom, raw => {
     const s = normalizeState(raw)
     return s.last ? s : { ...s, caches: { ...s.caches, [tier]: entry }, last: { tier, context: entry.tokens, routed: false } }
@@ -201,12 +215,18 @@ export async function hasRival($: any): Promise<boolean> {
 
 type View = { policy: Policy; state: State; entry: CacheEntry | undefined; tier: Tier | undefined; now: number; d: KeepDecision; day: DayLedger }
 
-async function evaluate($: any, base: Config, prices: PriceTable, at?: number): Promise<View> {
+async function evaluate($: any, base: Config, prices: PriceTable, planning = false): Promise<View> {
   const policy = await policyOf($, base)
   const state = normalizeState(await read($, stateAtom))
   const now: number = await $.clock.now()
   const tier = state.last?.tier
   const entry = tier && state.caches[tier]
+  if (policy === 'off' || !entry || !tier || cacheStatus(entry, now) !== 'warm') {
+    const day = emptyDay()
+    const d = decideKeep({ policy, entry, tier, now, idleSince: state.keep.idleSince, prices, dailyAvg: 0, spent: { pause: 0, session: 0, day: 0 } })
+    return { policy, state, entry, tier, now, d, day }
+  }
+  prices = pricesForModel(entry.model, tier, prices)
   const usage = await $.session.usage()
   const day = normalizeDay(await $.store.get(dayKey(now)))
   const limits = (usage.rateLimits ?? [])
@@ -214,7 +234,7 @@ async function evaluate($: any, base: Config, prices: PriceTable, at?: number): 
     .map((l: any) => l.percentUsed)
   const k = state.keep
   const d = decideKeep({
-    policy, entry, tier, now, at, idleSince: k.idleSince, prices, limits,
+    policy, entry, tier, now, at: planning ? Math.max(now + 1000, entry.at + pingPeriod(entry.ttl)) : undefined, idleSince: k.idleSince, prices, limits,
     pauses: (await $.store.get(PAUSES)) as Pauses | undefined,
     dailyAvg: await dailyAverage($, now),
     spent: { pause: k.pauseUsd, session: k.usd, day: day.keepUsd },
@@ -233,14 +253,13 @@ const left = (d: KeepDecision, k: KeepState, day: DayLedger): number =>
 async function plan($: any, base: Config, prices: PriceTable): Promise<void> {
   disarm()
   const gen = live.gen
-  const first = await evaluate($, base, prices)
-  const { policy, entry, tier, now } = first
+  const { policy, entry, tier, now, d, state, day } = await evaluate($, base, prices, true)
+  if (live.gen !== gen || live.busy) return
   if (policy === 'off' || !entry || !tier || cacheStatus(entry, now) !== 'warm') {
-    await update($, stateAtom, s => setKeep(normalizeState(s), { nextAt: null, strategy: 'KEEP', reason: first.d.reason, pingUsd: null, budgetLeft: null }))
+    await update($, stateAtom, s => setKeep(normalizeState(s), { nextAt: null, strategy: 'KEEP', reason: d.reason, pingUsd: null, budgetLeft: null }))
     return
   }
   const at = Math.max(now + 1000, entry.at + pingPeriod(entry.ttl))
-  const { d, state, day } = await evaluate($, base, prices, at)
   // Pausa longa e contexto grande: resumir enquanto está quente pode custar menos. Só sugestão, porque resumir perde detalhe.
   const compact = d.ping ? undefined : compactAdvice(entry.tokens, tier, entry.ttl, base.contextLimit, d.chance, prices)
   await update($, stateAtom, s => setKeep(normalizeState(s), {
@@ -257,6 +276,7 @@ async function plan($: any, base: Config, prices: PriceTable): Promise<void> {
 async function fire($: any, base: Config, prices: PriceTable, gen: number): Promise<void> {
   live.timer = null
   if (live.gen !== gen || live.busy || live.inFlight) return
+  const epoch = live.epoch
   const { state, entry, tier, now, d } = await evaluate($, base, prices)
   const session: string = await $.session.model()
   const routed = state.route !== null && state.route === tier
@@ -269,9 +289,9 @@ async function fire($: any, base: Config, prices: PriceTable, gen: number): Prom
 
   const me: string = await $.session.id()
   const until = now + TTL_MS[entry.ttl]
-  const held = await cas($, dayKey(now), raw => reserve(normalizeDay(raw), me, d.pingUsd, until, d.budget, now))
+  const held = await cas($, dayKey(now), raw => reserve(normalizeDay(raw), me, d.pingUsd, until, d.budget, now, expiryOf(entry)))
   if (!held) return skip($, now, 'orçamento do dia ou vaga já usados por outra sessão', tier)
-  if (live.gen !== gen || live.busy) return settle($, now, me, d.pingUsd, 0, false)
+  if (live.gen !== gen || live.busy || live.inFlight) return settle($, now, me, d.pingUsd, 0, false)
 
   live.inFlight = true
   let reply: any
@@ -286,13 +306,17 @@ async function fire($: any, base: Config, prices: PriceTable, gen: number): Prom
     live.inFlight = false
   }
 
-  const u = reply?.usage
+  const receipt = reply?.usage
+  const u = receipt && [receipt.input_tokens, receipt.output_tokens, receipt.cache_read_input_tokens, receipt.cache_creation_input_tokens]
+    .every(n => Number.isFinite(n) && n >= 0) ? receipt : undefined
   const usage = u && { ...u, ephemeral_1h_input_tokens: entry.ttl === '1h' ? u.cache_creation_input_tokens : 0 }
-  const cost = usage ? usageCost(usage, tier, prices) : 0
+  const cost = usage ? usageCost(usage, tier, pricesForModel(entry.model, tier, prices)) : reply?.isAnswered ? d.pingUsd : 0
   const tokens = u ? u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens : 0
   // Resposta vazia com leitura do prefixo também renovou o cache.
-  const warm = Boolean(u) && isWarmReceipt(u)
-  await settle($, now, me, d.pingUsd, cost, warm && live.gen === gen)
+  const warm = Boolean(u) && isWarmReceipt(u) && u.cache_read_input_tokens >= entry.tokens / 2 &&
+    (!u.model || plainId(u.model) === entry.model)
+  await settle($, now, me, d.pingUsd, cost, warm && live.gen === gen).catch(() => undefined)
+  if (epoch !== live.epoch) return
   await update($, stateAtom, raw => {
     const s = normalizeState(raw)
     const moved = live.gen !== gen
@@ -300,9 +324,9 @@ async function fire($: any, base: Config, prices: PriceTable, gen: number): Prom
       ...setKeep(s, {
         pings: s.keep.pings + (tokens > 0 ? 1 : 0), usd: s.keep.usd + cost, tokens: s.keep.tokens + tokens,
         ...(moved ? {} : { pauseUsd: s.keep.pauseUsd + cost, pausePings: s.keep.pausePings + (warm ? 1 : 0) }),
-        ...(warm ? { lastPing: { usd: cost, tokens: entry.tokens } } : {}),
+        ...(warm && !moved ? { lastPing: { usd: cost, tokens: entry.tokens } } : {}),
       }),
-      caches: warm && !moved ? { ...s.caches, [tier]: { ...entry, at: now } } : s.caches,
+      caches: warm && !moved ? { ...s.caches, [tier]: { ...entry, tokens: Math.min(entry.tokens, u.cache_read_input_tokens), at: now } } : s.caches,
     }
   })
   if (!warm) {
@@ -368,7 +392,7 @@ export async function onActivity($: any): Promise<Pause> {
 
 /** Resposta depois da pausa: credita a reescrita evitada só se ela foi lida do cache. */
 export async function creditPause($: any, p: Pause, used: Tier, read_: number, prices: PriceTable): Promise<void> {
-  if (!p.entry || p.tier !== used) return
+  if (!p.entry || p.tier !== used || cacheStatus(p.entry, p.sentAt) !== 'warm') return
   const won = avoidedUsd({ pings: p.pings, naturalExpiry: p.naturalExpiry, sentAt: p.sentAt, tokens: p.entry.tokens, read: read_, tier: used, ttl: p.entry.ttl }, prices)
   if (won <= 0) return
   await update($, stateAtom, raw => { const s = normalizeState(raw); return setKeep(s, { avoidedUsd: s.keep.avoidedUsd + won }) })
@@ -376,7 +400,7 @@ export async function creditPause($: any, p: Pause, used: Tier, read_: number, p
 }
 
 /** Fim do turno: começa a pausa. */
-export async function onIdle($: any, base: Config, prices: PriceTable): Promise<void> {
+export async function onIdle($: any, base: Config, prices: PriceTable, allowPing = true): Promise<void> {
   live.busy = false
   const now: number = await $.clock.now()
   await update($, stateAtom, raw => {
@@ -387,6 +411,7 @@ export async function onIdle($: any, base: Config, prices: PriceTable): Promise<
   const s = normalizeState(await read($, stateAtom))
   await flush($, s, now)
   await remember($, s)
+  if (!allowPing) return halt($, 'turno interrompido ou com erro')
   await plan($, base, prices)
 }
 
@@ -394,12 +419,21 @@ export async function onIdle($: any, base: Config, prices: PriceTable): Promise<
 export async function onPrefixGone($: any, reason: string): Promise<void> {
   live.gen++
   disarm()
-  await update($, stateAtom, raw => setKeep({ ...normalizeState(raw), caches: {} }, { nextAt: null, strategy: 'KEEP', reason }))
+  await update($, stateAtom, raw => setKeep({ ...normalizeState(raw), caches: {} }, { nextAt: null, strategy: 'KEEP', reason, pausePings: 0, naturalExpiry: 0 }))
+  await forget($, await $.session.id())
+}
+
+async function forget($: any, sessionId: string): Promise<void> {
+  await cas($, SEEN, raw => {
+    const entries = raw as Record<string, CacheEntry> | undefined
+    if (!entries?.[sessionId]) return undefined
+    const { [sessionId]: _, ...rest } = entries
+    return rest
+  })
 }
 
 /** Modelo trocado na mão: o ping marcado era para o outro cache. */
 export async function onModelChange($: any): Promise<void> {
-  if (!live.timer) return
   live.gen++
   await halt($, 'modelo trocado; reavalia no próximo prompt')
 }
@@ -415,7 +449,9 @@ export async function onEnd($: any, reason: string, sessionId: string): Promise<
   const { idleSince, pausePings } = s.keep
   if (reason !== 'unload' && reason !== 'resume' && idleSince > 0 && now - idleSince >= 5 * MIN) await cas($, PAUSES, raw => addPause(raw as Pauses | undefined, null))
   if (pausePings > 0) await release($, now, sessionId)
+  live.epoch++
   if (reason === 'clear') {
+    await forget($, sessionId)
     await update($, stateAtom, raw => {
       const n = normalizeState(raw)
       return { ...n, caches: {}, last: null, keep: { ...initialKeep(), pings: n.keep.pings, skipped: n.keep.skipped, tokens: n.keep.tokens, usd: n.keep.usd, avoidedUsd: n.keep.avoidedUsd } }

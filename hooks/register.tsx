@@ -32,7 +32,16 @@ import {
   type Policy,
   type PriceTable,
   DEFAULT_CONFIG,
+  LEVELS,
+  OPUS_OPTIONS,
+  heavyWord,
+  needsApproval,
+  opusQuestion,
+  withoutOpus,
+  type OpusAnswer,
   TIERS,
+  efficiencyText,
+  isLevel,
   afterPrompt,
   decide,
   midTurnUpgrade,
@@ -41,6 +50,8 @@ import {
   pluginSavedUsd,
   savedUsd,
   mergePrices,
+  pricesForModel,
+  usageCost,
   needsClassifier,
   onManualSwitch,
   tierOf,
@@ -55,6 +66,7 @@ import { creditPause, hasRival, onActivity, onEnd, onIdle, onModelChange, onPref
 import { PANE, onPaneClosed, openAtStart, openPane, renderPane, setAutoOpen } from './pane'
 import { effective, emit, plainId, timeOf } from './state'
 import { outputText, reduceOutput } from './output'
+import { chargeGuide, clearBlock, composeGuide, efficiencyState, onCompacted, setLevel, takeNotice, watchCall } from './efficiency'
 
 const LOG_MAX = 20
 const CLASSIFIER_TIMEOUT_MS = 4000
@@ -68,6 +80,7 @@ const eventsAtom = atom({ plugin: 'model-autoswitch', key: 'events' } as const, 
 const readsAtom = atom({ plugin: 'model-autoswitch', key: 'reads' } as const, {} as ReadMap)
 const modeAtom = atom({ plugin: 'model-autoswitch', key: 'mode' } as const, null as Mode | null)
 const policyAtom = atom({ plugin: 'model-autoswitch', key: 'policy' } as const, null as Policy | null)
+const opusAtom = atom({ plugin: 'model-autoswitch', key: 'opus' } as const, 'ask' as OpusAnswer)
 const dayAtom = atom({ plugin: 'model-autoswitch', key: 'day' } as const, emptyDay() as DayLedger)
 
 const asTier = (v: unknown, fallback: Tier): Tier =>
@@ -102,9 +115,11 @@ function readConfig(o: Readonly<Record<string, unknown>>): Config {
     manualSilence: asNum(o.manualSilence, d.manualSilence),
     expectedTurns: asNum(o.expectedTurns, d.expectedTurns),
     haikuMaxContext: asNum(o.haikuMaxContext, d.haikuMaxContext),
-    useClassifier: o.useClassifier !== false,
+    useClassifier: o.useClassifier === true,
     extraRules: parseRules(o.extraRules),
     dedupeReads: o.dedupeReads === true,
+    confirmOpus: o.confirmOpus !== false,
+    responseEfficiency: isLevel(o.responseEfficiency) ? o.responseEfficiency : d.responseEfficiency,
     statusLine: o.statusLine !== false,
     autoOpen: o.autoOpen === true,
     autoKeepwarm: asPolicy(o.autoKeepwarm) ?? d.autoKeepwarm,
@@ -124,11 +139,11 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'autoswitch',
       description: 'Troca automática de modelo para reduzir custo',
-      argumentHint: '[on|off|dry-run|status|live [auto]|cache|output|keepwarm <política>]',
+      argumentHint: '[on|off|dry-run|status|live [auto]|cache|output|respostas [nível]|keepwarm <política>]',
     })
     await $.tool.register({
       name: 'autoswitch',
-      description: 'Mostra o status do model-autoswitch ou muda o modo (on, off, dry-run); live abre o painel e cache mostra o estado do cache. Use quando o usuário pedir /autoswitch.',
+      description: 'Use só a pedido do usuário para /autoswitch. live abre o painel.',
       inputSchema: {
         type: 'object',
         properties: { action: { type: 'string', enum: ['status', 'on', 'off', 'dry-run', 'live', 'live auto', 'live manual', 'cache', 'output'] } },
@@ -154,59 +169,78 @@ export const register: Register = (on, options) => {
 
   // A troca vale por requisição: não toca no modelo da sessão nem no padrão salvo em settings.json.
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId) return yield* next(e) // subagentes escolhem o próprio modelo
-
-    const asked = tierOf(e.model)
+    const key = JSON.stringify([e.agentId, e.turnId, e.index])
     let route: Tier | null = null
-    let session: Tier | undefined
+    let model: string | undefined
     let cacheWarm = e.index > 0
     let pause: Pause | undefined
-    if (e.index === 0) pause = await onActivity($).catch(() => undefined)
-    const sentAt: number = pause?.sentAt ?? (await timeOf($))
-    try {
-      const cfg = await effective($, base)
-      const model: string = await $.session.model()
-      session = tierOf(model)
-      const state = normalizeState(await read($, stateAtom))
-      const saved = state.route
-      // Modelo diferente do da sessão, até na mesma família = fallback do motor ou skill com modelo próprio: respeitar.
-      if (cfg.mode === 'auto' && saved && saved !== asked && plainId(e.model) === plainId(model)) route = saved
-      // Quente só por causa dos pings não conta: sem o plugin, esta requisição reescreveria o contexto.
-      if (!cacheWarm) cacheWarm = pause && pause.pings > 0 ? pause.sentAt < pause.naturalExpiry : isWarm(await $.session.usage(), state)
-    } catch {
-      route = null
+    const sentAt = await timeOf($)
+    if (!e.agentId) {
+      try {
+        const cfg = await effective($, base)
+        model = await $.session.model()
+        const state = normalizeState(await read($, stateAtom))
+        if (e.index === 0 && !state.recentSteps.includes(key)) pause = await onActivity($).catch(() => undefined)
+        // Uma mudança entre o envio e o passo também é uma escolha manual.
+        if (cfg.mode === 'auto' && state.route && state.sessionModel === model &&
+            state.route !== tierOf(e.model) && plainId(e.model) === plainId(model)) route = state.route
+        if (!cacheWarm) {
+          const prior = state.last && state.caches[state.last.tier]
+          cacheWarm = pause && pause.pings > 0 ? pause.sentAt < pause.naturalExpiry
+            : prior ? cacheStatus(prior, sentAt) === 'warm' : isWarm(await $.session.usage(), state)
+        }
+      } catch { route = null }
     }
 
     const r = yield* next(route ? { ...e, model: route } : e)
-
-    const used = tierOf(r.usage?.model)
-    if (r.usage && used) {
-      const usage = r.usage
-      const isFirst = e.index === 0
-      const routed = route !== null
-      const ttl = (await $.session.usage()).promptCache?.ttl
-      // Um registro por troca, não por requisição: confirmada quando o modelo pedido respondeu, falha quando foi outro.
-      const turn = (await read($, eventsAtom)).filter(ev => ev.type.startsWith('MODEL_SWITCH_') || ev.type === 'MANUAL_OVERRIDE').at(-1)
-      if (route !== null) {
-        const ok = used === route
-        const type = ok ? 'MODEL_SWITCH_CONFIRMED' : 'MODEL_SWITCH_FAILED'
-        if (turn?.type !== type || turn.tier !== used) {
-          await emit($, [{ at: Date.now(), type, origin: 'request', reason: ok ? 'requisição respondida pelo modelo da rota' : `respondeu ${used}, não ${route}`, from: ok ? (turn?.from ?? session) : route, tier: used }])
-          if (!ok) await update($, stateAtom, countFallback)
-        }
-      } else if (turn?.type === 'MODEL_SWITCH_REQUESTED' && turn.tier === used) {
-        // Volta ao modelo da sessão pedida pelo plugin: sem rota, mas também é uma troca a confirmar.
-        await emit($, [{ at: Date.now(), type: 'MODEL_SWITCH_CONFIRMED', origin: 'request', reason: 'voltou ao modelo da sessão', from: turn.from, tier: used }])
-      }
-      const cause = await switchCause($, used)
+    const usage = r.usage
+    if (!usage) return r
+    // Nunca repetir next nem perder uma resposta por falha na telemetria.
+    try {
+      const used = tierOf(usage.model)
+      const session = tierOf(model)
+      const ttl = e.agentId ? undefined : await $.session.usage().then(u => u.promptCache?.ttl, () => undefined)
+      const cause = !e.agentId && used ? await switchCause($, used) : ''
+      let accepted = false
       await update($, stateAtom, raw => {
-        const before = normalizeState(raw)
-        const s = addStep(before, { usage, used, session: session ?? used, baseline: base.baselineTier, cacheWarm, routed, isFirst }, prices)
-        const moved = switchRecord(before, usage, used, sentAt, cause, prices)
-        return { ...s, lastSwitch: moved ?? s.lastSwitch, caches: observeCache(s.caches, used, plainId(usage.model), usage, sentAt, ttl) }
+        const s = normalizeState(raw)
+        accepted = !s.recentSteps.includes(key)
+        if (!accepted) return s
+        const before = { ...s, recentSteps: [...s.recentSteps.slice(-63), key] }
+        if (!used) return {
+          ...before, unpriced: s.unpriced + 1,
+          ...(!e.agentId ? { last: null, route: null, resume: null } : {}),
+        }
+        const actual = pricesForModel(usage.model, used, prices)
+        if (e.agentId) return {
+          ...before, agentUsd: s.agentUsd + usageCost(usage, used, actual),
+          agentTokens: s.agentTokens + usage.input_tokens + usage.output_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
+        }
+        const nextState = addStep(before, {
+          usage, used, model: usage.model, sessionModel: model, session: session ?? used,
+          baseline: base.baselineTier, cacheWarm, routed: route === used, isFirst: e.index === 0,
+        }, prices)
+        const moved = switchRecord(before, usage, used, sentAt, cause, actual)
+        return { ...nextState, lastSwitch: moved ?? s.lastSwitch, caches: observeCache(s.caches, used, plainId(usage.model), usage, sentAt, ttl) }
       })
-      if (pause) await creditPause($, pause, used, usage.cache_read_input_tokens, prices).catch(() => undefined)
-    }
+      if (!accepted || e.agentId) return r
+      if (used) {
+        const { input_tokens: i, cache_read_input_tokens: hit, cache_creation_input_tokens: w } = usage
+        await chargeGuide($, used, i + hit + w, hit, pricesForModel(usage.model, used, prices)).catch(() => undefined)
+      }
+      const turn = (await read($, eventsAtom)).findLast(ev => ev.type.startsWith('MODEL_SWITCH_') || ev.type === 'MANUAL_OVERRIDE')
+      const wanted = route ?? (turn?.type === 'MODEL_SWITCH_REQUESTED' ? turn.tier : undefined)
+      if (wanted && (turn?.type === 'MODEL_SWITCH_REQUESTED' || (route && route !== used))) {
+        const ok = used === wanted
+        await emit($, [{ at: await timeOf($), type: ok ? 'MODEL_SWITCH_CONFIRMED' : 'MODEL_SWITCH_FAILED', origin: 'request',
+          reason: ok ? (route ? 'requisição respondida pelo modelo da rota' : 'voltou ao modelo da sessão') : `respondeu ${used ?? 'modelo fora da faixa'}, não ${wanted}`,
+          from: ok ? (turn?.from ?? session) : wanted, tier: used }])
+        if (!ok) await update($, stateAtom, raw => countFallback(onManualSwitch(normalizeState(raw), base)))
+      }
+      if (pause && used && pause.entry?.model === plainId(usage.model)) {
+        await creditPause($, pause, used, usage.cache_read_input_tokens, pricesForModel(usage.model, used, prices))
+      }
+    } catch { /* manter a resposta original */ }
     return r
   })
 
@@ -215,7 +249,7 @@ export const register: Register = (on, options) => {
     if (!e.agentId) {
       const before = normalizeState(await read($, stateAtom))
       if (e.reason === 'error' || e.reason === 'refusal') {
-        await emit($, before.route ? [{ at: Date.now(), type: 'MODEL_SWITCH_FAILED', origin: 'request', reason: `turno terminou com ${e.reason}; voltou ao modelo da sessão`, tier: before.route }] : [])
+        await emit($, before.route ? [{ at: await timeOf($), type: 'MODEL_SWITCH_FAILED', origin: 'request', reason: `turno terminou com ${e.reason}; voltou ao modelo da sessão`, tier: before.route }] : [])
         await update($, stateAtom, s => {
           const n = normalizeState(s)
           return n.route ? countFallback(onManualSwitch(n, base)) : n
@@ -226,11 +260,11 @@ export const register: Register = (on, options) => {
       const last = (await read($, eventsAtom)).filter(ev => ev.type === 'SAVINGS_UPDATED').at(-1)
       const saved = Math.round(pluginSavedUsd(after) * 1e4) / 1e4
       if (after.turns > 0 && last?.metrics?.pluginUsd !== saved) {
-        await emit($, [{ at: Date.now(), type: 'SAVINGS_UPDATED', origin: 'usage', reason: 'fim do turno', metrics: { pluginUsd: saved, costUsd: after.costUsd } }])
+        await emit($, [{ at: await timeOf($), type: 'SAVINGS_UPDATED', origin: 'usage', reason: 'fim do turno', metrics: { pluginUsd: saved, costUsd: after.costUsd } }])
       }
     }
     const r = await next(e)
-    if (!e.agentId) await onIdle($, base, prices).catch(() => undefined)
+    if (!e.agentId) await onIdle($, base, prices, !e.isAborted && e.reason !== 'error' && e.reason !== 'refusal').catch(() => undefined)
     return r
   }).catch(($, e, next) => next(e))
 
@@ -238,11 +272,13 @@ export const register: Register = (on, options) => {
   on('session.compact', async ($, e, next) => {
     const r = await next(e)
     if (e.agentId || e.trigger === 'precompute' || r.skip !== undefined) return r
-    await emit($, [{ at: Date.now(), type: 'CONTEXT_COMPACTED', origin: 'compaction', reason: `compactação (${e.trigger})` }])
-    await update($, stateAtom, raw => { const s = normalizeState(raw); return { ...s, tally: { ...s.tally, compactions: s.tally.compactions + 1 } } })
-    await onPrefixGone($, 'contexto compactado; aguardando a próxima resposta')
+    await onPrefixGone($, 'contexto compactado; aguardando a próxima resposta').catch(() => undefined)
+    await update($, readsAtom, () => ({})).catch(() => undefined)
+    await onCompacted($).catch(() => undefined)
+    await update($, stateAtom, raw => { const s = normalizeState(raw); return { ...s, tally: { ...s.tally, compactions: s.tally.compactions + 1 } } }).catch(() => undefined)
+    await emit($, [{ at: await timeOf($), type: 'CONTEXT_COMPACTED', origin: 'compaction', reason: `compactação (${e.trigger})` }]).catch(() => undefined)
     return r
-  }).catch(($, e, next) => next(e))
+  })
 
   // Linha de status do terminal: compõe com a sua; sem o plugin ou com statusLine desligado, nada muda.
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
@@ -256,7 +292,7 @@ export const register: Register = (on, options) => {
       recommended: s.recommended,
       contextPct: s.window && s.last ? (100 * s.last.context) / s.window : null,
       cachePct: s.last?.cache ?? null,
-      savePct: savePercent(pluginSavedUsd(s), s.sessionUsd),
+      savePct: savePercent(pluginSavedUsd(s), s.sessionUsd + s.keep.avoidedUsd),
       ansi: true,
     })
     const text = e.props.text ? `${e.props.text}  ${line}` : line
@@ -273,28 +309,39 @@ export const register: Register = (on, options) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, prices, e.args, true, filterOutput) }))
+  on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, prices, e.args, ATTENDED.includes(e.origin.kind), filterOutput) }))
 
   // Releitura completa e sem mudança vira referência, se a leitura anterior ainda está na conversa.
   // Desligado por padrão (opção dedupeReads). Não altera o prefixo: só o resultado novo.
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
-    if (!base.dedupeReads || !isFullRead(e) || typeof e.file_path !== 'string') return next(e)
-    const path = e.file_path
-    const st = await $.fs.stat(path).catch(() => undefined)
-    if (!st || st.kind !== 'file') return next(e)
-    const sig = readSig(st)
-    const prev = (await read($, readsAtom))[path]
-    if (prev && decideRead(prev, sig, await inConversation($, prev.id)) === 'stub') {
-      await update($, stateAtom, raw => { const s = normalizeState(raw); return { ...s, tally: { ...s.tally, stubs: s.tally.stubs + 1, stubTokens: s.tally.stubTokens + Math.round(st.size / 4) } } })
-      return { result: { type: 'text', file: { filePath: path, content: stubText(path), numLines: 0, startLine: 1, totalLines: prev.lines } } } as any
-    }
+    // O motor decide permissões, lê e valida o arquivo exatamente uma vez.
     const out: any = await next(e)
-    if (!out.deny && !out.isError && e.tool_use_id && out.result?.type === 'text') {
-      const lines = out.result.file?.totalLines ?? 0
-      await update($, readsAtom, m => remember(m, path, { id: e.tool_use_id as string, sig, lines }))
-    }
+    if (!base.dedupeReads || e.agentId || !isFullRead(e) || typeof e.file_path !== 'string' ||
+        out.deny || out.isError || !e.tool_use_id || out.result?.type !== 'text') return out
+    const file = out.result.file
+    if (!file || file.startLine !== 1 || !file.totalLines || file.numLines !== file.totalLines || typeof file.content !== 'string') return out
+    try {
+      if ((await effective($, base)).mode !== 'auto') return out
+      const path = e.file_path
+      const stub = stubText(path)
+      if (file.content.length <= stub.length) return out
+      const st = await $.fs.stat(path)
+      if (!st || st.kind !== 'file') return out
+      const sig = readSig(st)
+      const prev = (await read($, readsAtom))[path]
+      if (prev && prev.sig === sig && decideRead(prev, sig, await inConversation($, prev.id, file.content)) === 'stub') {
+        const saved = Math.floor((file.content.length - stub.length) / 4)
+        await update($, stateAtom, raw => {
+          const s = normalizeState(raw)
+          return { ...s, tally: { ...s.tally, stubs: s.tally.stubs + 1, stubTokens: s.tally.stubTokens + saved } }
+        })
+        const { ref: _, ...rest } = out
+        return { ...rest, result: { ...out.result, file: { ...file, content: stub, numLines: 0 } } }
+      }
+      await update($, readsAtom, m => remember(m, path, { id: e.tool_use_id as string, sig, lines: file.totalLines }))
+    } catch { /* sem evidência, entrega integral */ }
     return out
-  }).catch(($, e, next) => next(e))
+  })
 
   // Saída de comandos: o comando roda como veio; só o texto que entra na conversa encurta. Não altera o prefixo em cache.
   // Sem `.catch` que chame `next`: repetir `next` rodaria o comando duas vezes. `reduceOutput` não lança.
@@ -306,6 +353,13 @@ export const register: Register = (on, options) => {
     const tier = e.agentId ? undefined : await read($, stateAtom).then(s => normalizeState(s).last?.tier, () => undefined)
     return reduceOutput($, e.command, out, mode, tier, prices)
   })
+
+  // Response Efficiency: uma seção fixa no fim do system prompt, a mesma em toda a conversa.
+  on('prompt.compose', async ($, e, next) => composeGuide($, base, e, await next(e)))
+
+  // Registrado depois de Read e Bash: vê o resultado original e o aviso segue com a saída encurtada.
+  // Sem `.catch` que chame `next`: a ferramenta rodaria duas vezes. `watchCall` não lança.
+  on('tool.call', async ($, e, next) => watchCall($, base, e, await next(e)))
 
   // Painel lateral: só lê o estado que o motor já grava; nada vai ao contexto.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => renderPane($, e, base, prices, filterOutput))
@@ -328,8 +382,14 @@ export const register: Register = (on, options) => {
     // Só prompts digitados: nada de comandos, mensagens ocultas ou prompts de outros plugins.
     if (e.command || e.isMeta || !HUMAN_ORIGINS.includes(e.origin.kind)) return next(e)
 
+    // Nível de respostas mudou no meio da conversa: avisa uma vez, só no prompt que de fato segue.
+    const send = async () => {
+      await clearBlock($).catch(() => undefined)
+      const notice = await takeNotice($, base)
+      return next(notice ? { ...e, context: [...(e.context ?? []), notice] } : e)
+    }
     const cfg = await effective($, base)
-    if (cfg.mode === 'off') return next(e)
+    if (cfg.mode === 'off') return send()
     if (e.turnId) {
       if (cfg.mode === 'auto') await upgradeMidTurn($, e.text, cfg).catch(() => undefined)
       return next(e)
@@ -347,7 +407,7 @@ export const register: Register = (on, options) => {
         const changed = n.sessionModel !== null && n.sessionModel !== model
         return { ...(changed ? onManualSwitch(n, cfg) : n), sessionModel: model }
       })
-      const at = Date.now()
+      const at = await timeOf($)
       if (manual) await emit($, [{ at, type: 'MANUAL_OVERRIDE', origin: 'user', reason: 'modelo da sessão trocado fora do plugin', tier: session }])
       const state = normalizeState(await read($, stateAtom))
       const usage = await $.session.usage()
@@ -355,32 +415,49 @@ export const register: Register = (on, options) => {
       let classified: Complexity | undefined
       let classifierFailed = false
       if (session && state.silenceLeft === 0 && needsClassifier(e.text, cfg)) {
-        const before = usage.cost?.usd ?? 0
+        const before = usage.cost?.usd
         classified = await classify($, e.text)
         classifierFailed = classified === undefined
-        const spent = Math.max(0, ((await $.session.usage()).cost?.usd ?? before) - before)
-        await update($, stateAtom, s => ({ ...normalizeState(s), classifierUsd: normalizeState(s).classifierUsd + spent }))
-        await emit($, [{ at: Date.now(), type: 'CLASSIFICATION_COMPLETED', origin: 'classifier', reason: classified ? `rótulo ${classified}` : 'classificador sem resposta', tier: session, metrics: { costUsd: spent } }])
+        const after = (await $.session.usage()).cost?.usd
+        const delta = before !== undefined && after !== undefined ? after - before : 0
+        const spent = Number.isFinite(delta) && delta > 0 ? delta : 0
+        await update($, stateAtom, raw => {
+          const s = normalizeState(raw)
+          return { ...s, classifierUsd: s.classifierUsd + spent, unknownClassifications: s.unknownClassifications + (spent ? 0 : 1) }
+        })
+        await emit($, [{ at: await timeOf($), type: 'CLASSIFICATION_COMPLETED', origin: 'classifier', reason: classified ? `rótulo ${classified}` : 'classificador sem resposta', tier: session, metrics: spent ? { costUsd: spent } : undefined }])
       }
 
+      if (classified !== undefined || classifierFailed) {
+        const latest = normalizeState(await read($, stateAtom))
+        if (latest.silenceLeft || latest.route !== state.route || (await effective($, base)).mode !== cfg.mode || (await $.session.model()) !== model) return send()
+      }
       const current = session && cfg.mode === 'auto' ? (state.route ?? session) : session
       const now = await timeOf($)
-      const d = decide(
-        {
-          prompt: e.text,
-          currentTier: current,
-          sessionTier: session,
-          contextTokens: usage.context.tokens ?? 0,
-          cacheWarm: isWarm(usage, state) || (current !== undefined && cacheStatus(state.caches[current], now) === 'warm'),
-          warm: Object.fromEntries(TIERS.map(t => [t, warmTokens(state.caches, t, now, t === session ? plainId(model) : undefined)])),
-          cacheTtl: usage.promptCache?.ttl,
-          classified,
-          classifierFailed,
-        },
-        cfg,
-        state,
-        prices,
-      )
+      const input = {
+        prompt: e.text,
+        currentTier: current,
+        sessionTier: session,
+        contextTokens: usage.context.tokens ?? 0,
+        cacheWarm: isWarm(usage, state) || (current !== undefined && cacheStatus(state.caches[current], now) === 'warm'),
+        warm: Object.fromEntries(TIERS.map(t => [t, warmTokens(state.caches, t, now, t === session ? plainId(model) : undefined)])),
+        cacheTtl: usage.promptCache?.ttl,
+        classified,
+        classifierFailed,
+      }
+      const rates = session ? pricesForModel(model, session, prices) : prices
+      let d = decide(input, cfg, state, rates)
+      if (d.shouldSwitch && current && needsApproval(d.target, session, cfg)) {
+        const word = d.source === 'rule' && d.reason === 'hard reasoning keyword' ? heavyWord(e.text) : undefined
+        const approved = await approveOpus($, opusQuestion(d, current, input.contextTokens, cfg, rates, word))
+        // A pergunta pode demorar: se algo mudou nesse meio-tempo, o pedido segue como está.
+        const latest = normalizeState(await read($, stateAtom))
+        if (latest.silenceLeft !== state.silenceLeft || latest.route !== state.route || (await effective($, base)).mode !== cfg.mode || (await $.session.model()) !== model) return send()
+        if (!approved) {
+          const lower = decide(input, withoutOpus(cfg), state, rates)
+          d = { ...lower, reason: `${lower.reason}; opus not approved` }
+        }
+      }
 
       const didSwitch = d.shouldSwitch
       const held = await guardColdSend($, cfg, state, usage, didSwitch ? d.target : undefined, now, prices, ATTENDED.includes(e.origin.kind)).catch(() => undefined)
@@ -393,12 +470,12 @@ export const register: Register = (on, options) => {
       if (cfg.mode === 'auto') {
         const now = didSwitch ? d.target : current
         // A linha de modelo do app segue mostrando o da sessão: o status diz qual roda de fato.
-        $.ui.status(now && now !== session ? `autoswitch: usando ${now}` : undefined)
+        $.ui.status(now && now !== session ? `autoswitch: rota ${now}` : undefined)
       } else if (!d.wouldSwitch) {
         $.ui.status(undefined)
       }
 
-      const entry = `${didSwitch ? 'trocou' : d.wouldSwitch ? 'faria' : 'manteve'} ${current ?? '?'} → ${d.target}: ${d.reason}`
+      const entry = `${didSwitch ? 'solicitou' : d.wouldSwitch ? 'faria' : 'manteve'} ${current ?? '?'} → ${d.target}: ${d.reason}`
       await update($, logAtom, l => [entry, ...l].slice(0, LOG_MAX))
       const ctxNow = usage.context.tokens ?? 0
       const evs = decisionEvents(d, current, at)
@@ -415,16 +492,18 @@ export const register: Register = (on, options) => {
     } catch {
       // Qualquer falha do plugin nunca bloqueia o prompt do usuário.
     }
-    return next(e)
+    return send()
   }).catch(($, e, next) => next(e))
 }
 
 /** A leitura ainda está na conversa enviada? Compactada, ela sai do contexto e não serve de referência. */
-async function inConversation($: any, toolUseId: string): Promise<boolean> {
+async function inConversation($: any, toolUseId: string, expected: string): Promise<boolean> {
   try {
     const rows = await $.session.messages({ as: 'api' })
     if (!Array.isArray(rows)) return false
-    return rows.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === 'tool_result' && b.tool_use_id === toolUseId))
+    return rows.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === 'tool_result' && b.tool_use_id === toolUseId &&
+      !b.is_error && typeof b.content === 'string' &&
+      (b.content === expected || b.content.replace(/^\\s*\\d+→/gm, '') === expected)))
   } catch {
     return false // sem leitura da conversa, não há referência: lê o arquivo
   }
@@ -437,10 +516,12 @@ async function upgradeMidTurn($: any, text: string, cfg: Config): Promise<void> 
   let target: Tier | undefined
   await update($, stateAtom, s => {
     const n = normalizeState(s)
-    target = session && n.route ? midTurnUpgrade(text, n.route, session, cfg, n) : undefined
+    const want = session && n.route ? midTurnUpgrade(text, n.route, session, cfg, n) : undefined
+    // No meio do turno não dá para perguntar: vai até o Sonnet, a menos que a sessão já seja Opus.
+    target = want && needsApproval(want, session, cfg) ? (n.route === 'haiku' ? 'sonnet' : undefined) : want
     return target ? { ...n, route: target === session ? null : target, resume: null, switches: n.switches + 1, tally: { ...n.tally, up: n.tally.up + 1 } } : n
   })
-  if (target && route) await emit($, [{ at: Date.now(), type: 'MODEL_SWITCH_REQUESTED', origin: 'decision', reason: 'pedido no meio do turno exige modelo mais forte', from: route, tier: target }])
+  if (target && route) await emit($, [{ at: await timeOf($), type: 'MODEL_SWITCH_REQUESTED', origin: 'decision', reason: 'pedido no meio do turno exige modelo mais forte', from: route, tier: target }])
 }
 
 /** Versão do Claude Code sem `promptCache`: depois da primeira resposta, supõe quente (não troca de graça). */
@@ -453,7 +534,7 @@ async function classify($: any, text: string): Promise<Complexity | undefined> {
       $.model.classify(text.slice(0, 1500), Object.keys(CLASSIFIER_LABELS), { model: 'haiku' }),
       $.clock.sleep(CLASSIFIER_TIMEOUT_MS),
     ])
-    return typeof label === 'string' ? CLASSIFIER_LABELS[label] : undefined
+    return typeof label === 'string' && Object.hasOwn(CLASSIFIER_LABELS, label) ? CLASSIFIER_LABELS[label] : undefined
   } catch {
     return undefined
   }
@@ -477,12 +558,23 @@ async function contextView($: any, base: Config, prices: PriceTable): Promise<st
   return `${contextText(s, await effective($, base))}\n${healthText(b, s.last?.tier, prices)}`
 }
 
+/** Só um "sim" explícito sobe. Sem ninguém para responder, ou com a pergunta fechada, fica sem o Opus. */
+async function approveOpus($: any, question: string): Promise<boolean> {
+  if ((await read($, opusAtom)) === 'never') return false
+  const answer = await $.ui.ask(question, { header: 'Opus', options: Object.values(OPUS_OPTIONS) }).catch(() => null)
+  if (answer === OPUS_OPTIONS.never) await update($, opusAtom, () => 'never' as const)
+  return answer === OPUS_OPTIONS.yes
+}
+
 /** Aviso ou pergunta antes de reescrever um cache expirado. Devolve o motivo só quando a pessoa escolheu não enviar. */
 async function guardColdSend($: any, cfg: Config, state: State, usage: any, target: Tier | undefined, now: number, prices: PriceTable, attended: boolean): Promise<string | undefined> {
   const tier = state.last?.tier
   if (cfg.coldGuard === 'off' || !tier || usage.promptCache?.isWarm) return undefined
   const entry = state.caches[tier]
-  const cold = coldSend(entry, usage.promptCache?.recacheTokens ?? entry?.tokens ?? 0, tier, target, now, cfg.coldGuardUsd ?? 1, prices)
+  const protectedTokens = target ? warmTokens(state.caches, target, now, target === tierOf(state.sessionModel ?? '') ? plainId(state.sessionModel!) : undefined) : 0
+  const tokens = (usage.promptCache?.recacheTokens ?? entry?.tokens ?? 0) - protectedTokens
+  const rates = !target || target === tier ? pricesForModel(entry?.model, tier, prices) : prices
+  const cold = coldSend(entry, tokens, tier, target, now, cfg.coldGuardUsd ?? 1, rates)
   if (!cold || (await hasRival($))) return undefined
   const price = `US$ ${cold.rewriteUsd.toFixed(2)}`
   await emit($, [{ at: now, type: 'COLD_SEND', origin: 'cache', reason: cold.advice, tier: target ?? tier, metrics: { usd: cold.rewriteUsd } }])
@@ -507,20 +599,26 @@ async function runAutoswitch($: any, base: Config, prices: PriceTable, args: str
     historico: async () => historyText(await read($, eventsAtom)),
     context: async () => contextView($, base, prices),
     contexto: async () => contextView($, base, prices),
-    config: async () => `${configText(await effective($, base))}\nredução da saída de comandos: ${filterOutput ? 'ligada' : 'desligada'}`,
-    configuracao: async () => `${configText(await effective($, base))}\nredução da saída de comandos: ${filterOutput ? 'ligada' : 'desligada'}`,
+    config: async () => `${configText(await effective($, base))}\nredução da saída de comandos: ${filterOutput ? 'ligada' : 'desligada'}\nnível das respostas: ${(await efficiencyState($, base)).wanted}`,
+    configuracao: async () => `${configText(await effective($, base))}\nredução da saída de comandos: ${filterOutput ? 'ligada' : 'desligada'}\nnível das respostas: ${(await efficiencyState($, base)).wanted}`,
     output: async () => outputText($, filterOutput, (await effective($, base)).mode),
     saida: async () => outputText($, filterOutput, (await effective($, base)).mode),
     report: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
     relatorio: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
   }
-  if (views[arg]) return views[arg]()
+  if (Object.hasOwn(views, arg)) return views[arg]!()
   const s0 = normalizeState(await read($, stateAtom))
   const policy = (await read($, policyAtom)) ?? base.autoKeepwarm ?? 'off'
   if (arg === 'cache' || arg === 'keepwarm') {
     return keepText(s0, policy, await read($, dayAtom), await timeOf($), prices) + ((await hasRival($)) ? '\noutro plugin de keepwarm está ativo: o deste fica parado para não pagar em dobro' : '')
   }
   const [word, name, where] = arg.split(/\s+/)
+  if (word === 'respostas' || word === 'efficiency') {
+    if (name && name !== 'herdar' && name !== 'inherit' && !isLevel(name)) return `use: /autoswitch respostas <${LEVELS.join('|')}|herdar>. Nada mudou.`
+    if (name) await setLevel($, isLevel(name) ? name : null)
+    const { wanted, guide, work } = await efficiencyState($, base)
+    return efficiencyText(wanted, (await effective($, base)).mode, guide, work)
+  }
   if (word === 'keepwarm') {
     if (!byUser) return 'a política do AutoKeepwarm gasta tokens e só o usuário a muda: /autoswitch keepwarm <política> ou os botões do painel.'
     const project = where === 'projeto' || where === 'project'
@@ -538,16 +636,17 @@ async function runAutoswitch($: any, base: Config, prices: PriceTable, args: str
     return name === 'auto' ? `${await openPane($)} Daqui em diante ele abre sozinho em toda sessão.` : 'O painel só abre quando você pedir.'
   }
   const MODE_OF: Record<string, Mode> = { on: 'auto', auto: 'auto', off: 'off', 'dry-run': 'dry-run', dry: 'dry-run' }
-  if (MODE_OF[arg]) await setMode($, base, prices, MODE_OF[arg])
+  if (Object.hasOwn(MODE_OF, arg)) await setMode($, base, prices, MODE_OF[arg]!)
 
   const cfg = await effective($, base)
   const s: State = normalizeState(await read($, stateAtom))
   const log = await read($, logAtom)
   const lines = [
     `autoswitch: modo ${cfg.mode}, padrão ${cfg.defaultTier}, faixa ${cfg.minTier} a ${cfg.maxTier}`,
-    `modelo em uso: ${s.route ? `${s.route} (rota do plugin; a sessão segue com o seu)` : 'o da sessão'}`,
+    `modelo em uso: ${s.last?.tier ?? 'sem confirmação'} (última resposta) · solicitado: ${s.route ?? s.sessionModel ?? 'sessão'}`,
+    `subagentes à parte: US$ ${s.agentUsd.toFixed(4)} · sem preço: ${s.unpriced} passos e ${s.unknownClassifications} classificações`,
     `trocas: ${s.switches}, turnos medidos: ${s.turns} (haiku ${s.turnsByTier.haiku}, sonnet ${s.turnsByTier.sonnet}, opus ${s.turnsByTier.opus})`,
-    `custo real: US$ ${s.costUsd.toFixed(2)} + classificador US$ ${s.classifierUsd.toFixed(4)}`,
+    `equivalente API: US$ ${s.costUsd.toFixed(2)} + classificador US$ ${s.classifierUsd.toFixed(4)} + manutenção US$ ${s.keep.usd.toFixed(4)}`,
     `efeito do plugin (contra manter o modelo da sessão): US$ ${pluginSavedUsd(s).toFixed(2)}`,
     `diferença para ${base.baselineTier} fixo: US$ ${savedUsd(s).toFixed(2)} (inclui a sua própria escolha de modelo)`,
     `previsto nas trocas: US$ ${s.estSavedUsd.toFixed(2)} (estimativa; negativo = subiu por qualidade)`,

@@ -5,8 +5,9 @@ import { TIERS, type Config, type SwitchRecord, type State, type Tier } from './
 import { cacheCosts, cacheStatus, expiryOf, type DayLedger, type Policy } from './cache'
 import { keepNetUsd, overheadUsd, pluginSavedUsd, savedUsd, savingsByStrategy } from './cost'
 import { contextHealth, type Breakdown } from './health'
-import type { PriceTable } from './pricing'
+import { pricesForModel, type PriceTable } from './pricing'
 import { tierOf } from './decide'
+import { callRows, efficiencyRows, workRows, type Guide, type Level, type Work } from './efficiency'
 import { speech } from './voice'
 import { savePercent, type EventType, type LiveEvent } from './live'
 
@@ -42,6 +43,8 @@ export type PanelInput = {
   breakdown?: Breakdown
   /** Seção da redução de saída de comandos, já montada por `core/output`. */
   output?: readonly PanelRow[]
+  /** Andamento, chamadas e política de respostas. */
+  efficiency?: { wanted: Level; guide: Guide | null; work: Work }
   /** Linhas visíveis: limita listas longas. */
   rows: number
   /** Esconde explicações secundárias. */
@@ -94,7 +97,7 @@ export function cacheRows(s: State, v: CacheView): PanelRow[] {
   for (const t of seen) {
     const e = s.caches[t]!
     const status = cacheStatus(e, v.now)
-    const c = cacheCosts(e.tokens, t, e.ttl, v.prices)
+    const c = cacheCosts(e.tokens, t, e.ttl, pricesForModel(e.model, t, v.prices))
     rows.push(
       { text: `  ${t}: ${STATUS[status]}${status === 'warm' ? `, expira em ${span(expiryOf(e) - v.now)}` : ''} · TTL ${e.ttl === '1h' ? '1 h' : '5 min'}`, tone: status === 'warm' ? 'good' : status === 'expired' ? 'warn' : undefined },
       { text: `    ${tokens(e.tokens)} tokens · reconstruir custa ${fine(c.rewrite)}`, dim: true },
@@ -141,7 +144,7 @@ const WHY: [RegExp, string][] = [
   [/: already on (\w+)/g, ', já no $1'], [/manual \/model respected/g, 'você escolheu o modelo'], [/^cooldown$/g, 'intervalo mínimo entre trocas'],
   [/context (\d+)k warm: switch not worth it/g, 'trocar reescreveria $1 mil tokens e não compensa'], [/context (\d+)k cold: switch not worth it/g, 'a troca não compensa'],
   [/continuation: same task/g, 'continua a mesma tarefa'], [/hard reasoning keyword/g, 'pedido de raciocínio difícil'], [/stack trace/g, 'erro com pilha de chamadas'],
-  [/default tier/g, 'modelo padrão'], [/simple request/g, 'pedido simples'],
+  [/high risk operation/g, 'operação de alto risco'], [/; opus not approved/g, '; Opus não confirmado'], [/default tier/g, 'modelo padrão'], [/simple request/g, 'pedido simples'],
 ]
 export const why = (reason: string): string => WHY.reduce((t, [from, to]) => t.replace(from, to), reason)
 
@@ -188,10 +191,10 @@ const meter = (share: number, tone: Tone, value: string, label: string): PanelRo
   rich(['  ' + gauge(share), tone], [` ${value} `, 'strong'], [label, 'faint'])
 
 function overview(input: PanelInput): PanelRow[] {
-  const { s, cfg, breakdown } = input
+  const { s, cfg, breakdown, efficiency } = input
   const net = pluginSavedUsd(s)
   const without = s.costUsd + overheadUsd(s) + net
-  const share = savePercent(net, s.sessionUsd)
+  const share = savePercent(net, s.sessionUsd + s.keep.avoidedUsd)
   const top = Math.max(without, s.costUsd + overheadUsd(s), 1e-9)
   const by = savingsByStrategy(s)
   const best = by.routing >= by.cacheAvoided + by.cachePings ? (['routing', by.routing] as const) : (['cacheAvoided', by.cacheAvoided + by.cachePings] as const)
@@ -207,6 +210,7 @@ function overview(input: PanelInput): PanelRow[] {
     ...(advice(s) ? [line(`recomendado: ${advice(s)}`, 'warn')] : []),
     GAP,
     ...talk(input),
+    ...(efficiency ? [GAP, ...workRows(efficiency.work)] : []),
     GAP,
     title('ECONOMIA'),
     ...(s.turns === 0 ? [line('aparece depois da primeira resposta')] : [
@@ -236,7 +240,7 @@ function routing({ s, events, rows, compact }: PanelInput): PanelRow[] {
   const list = events.filter(e => DECISIONS.includes(e.type)).slice(-Math.max(4, Math.min(30, Math.floor((rows - 14) / (compact ? 1 : 2))))).reverse()
   return [
     title('DECISÃO ATUAL'),
-    line(`em uso: ${s.route ?? s.sessionModel ?? 'indisponível'}`),
+    line(`em uso: ${s.last?.tier ?? s.sessionModel ?? 'indisponível'}`),
     line(`recomendado: ${advice(s) ?? 'igual ao em uso'}`, advice(s) ? 'warn' : undefined),
     line(`por quê: ${last ? why(last.reason) : 'nenhum prompt avaliado ainda'}`),
     note('confiança: o classificador não informa'),
@@ -290,14 +294,15 @@ function context({ s, breakdown, cfg, rows }: PanelInput): PanelRow[] {
   ]
 }
 
-function tools({ s, cfg, breakdown, rows, output = [] }: PanelInput): PanelRow[] {
+function tools({ s, cfg, breakdown, rows, output = [], efficiency }: PanelInput): PanelRow[] {
   const by = breakdown?.messageBreakdown?.toolCallsByType
-  const heavy = [...(by ?? [])].map(t => ({ name: t.name, all: t.callTokens + t.resultTokens })).sort((a, b) => b.all - a.all).slice(0, Math.max(4, rows - 16 - output.length))
+  const heavy = [...(by ?? [])].map(t => ({ name: t.name, all: t.callTokens + t.resultTokens })).sort((a, b) => b.all - a.all).slice(0, Math.max(4, rows - 16 - output.length - (efficiency ? 9 : 0)))
   return [
     title('FERRAMENTAS QUE MAIS OCUPAM O CONTEXTO'),
     ...(by ? (heavy.length ? heavy.map(t => line(`${t.name}: ${tokens(t.all)} tokens`)) : [note('nenhuma chamada nesta conversa')]) : [line(breakdown ? 'indisponível nesta sessão' : 'lendo a composição...')]),
     note('estimativa do Claude Code, só do que ainda está na conversa'),
     GAP,
+    ...(efficiency ? [...callRows(efficiency.work), GAP] : []),
     ...(output.length ? [...output, GAP] : []),
     title('RELEITURAS DE ARQUIVO'),
     line(`filtro de releituras: ${cfg.dedupeReads ? 'ligado' : 'desligado'} (opção dedupeReads)`),
@@ -309,15 +314,18 @@ function tools({ s, cfg, breakdown, rows, output = [] }: PanelInput): PanelRow[]
   ]
 }
 
-function finops({ s, cfg, view }: PanelInput): PanelRow[] {
+function finops({ s, cfg, view, efficiency }: PanelInput): PanelRow[] {
   const by = savingsByStrategy(s)
   const net = pluginSavedUsd(s)
   const t = s.tally
   return [
     title('CUSTO EQUIVALENTE (preço de lista)'),
-    line(`pago nesta sessão: ${usd(s.costUsd)}`),
-    line(`sem o plugin: ${usd(s.sessionUsd)}`),
-    line(`tudo em ${cfg.baselineTier}: ${usd(s.baselineUsd)}`),
+    line(`requisições principais: ${usd(s.costUsd)}`),
+    line(`sessão sem otimizações: ${usd(s.sessionUsd + s.keep.avoidedUsd)}`),
+    line(`tudo em ${cfg.baselineTier}: ${usd(s.baselineUsd + s.keep.avoidedUsd)}`),
+    ...TIERS.map(tier => line(`${tier}: ${fine(s.costByTier[tier])}`)),
+    line(`subagentes à parte: ${tokens(s.agentTokens)} tokens · ${fine(s.agentUsd)}`),
+    ...(s.unpriced || s.unknownClassifications ? [note(`parcial · sem preço: ${s.unpriced} passos, ${s.unknownClassifications} classificações`)] : []),
     note('em assinatura, é equivalente e não cobrança'),
     GAP,
     title('ECONOMIA POR ESTRATÉGIA'),
@@ -330,6 +338,7 @@ function finops({ s, cfg, view }: PanelInput): PanelRow[] {
     line(`classificador ${fine(s.classifierUsd)} · pings ${fine(s.keep.usd)}`),
     ...(s.costUsd > 0 ? [line(`${((100 * overheadUsd(s)) / s.costUsd).toFixed(1)}% do consumo`)] : []),
     ...(view.day ? [note(`hoje, em todas as sessões: consumo ${usd(view.day.costUsd)}, plugin ${fine(view.day.classifierUsd + view.day.keepUsd)}`)] : []),
+    ...(efficiency ? [GAP, ...efficiencyRows(efficiency.wanted, cfg.mode, efficiency.guide, efficiency.work)] : []),
     GAP,
     title('SINAIS DE QUALIDADE'),
     line(`você relatou falha: ${many(t.reworks, 'vez', 'vezes')}`, t.reworks ? 'warn' : undefined),
@@ -346,6 +355,7 @@ function settings({ cfg }: PanelInput): PanelRow[] {
     line(`intervalo entre trocas: ${cfg.cooldown} prompts`),
     line(`limite de contexto: ${tokens(cfg.contextLimit)} tokens`),
     line(`classificador: ${cfg.useClassifier ? 'ligado' : 'desligado'} · regras extras: ${cfg.extraRules.length}`),
+    line(`subir para o Opus: ${cfg.confirmOpus === false ? 'automático' : 'pergunta antes'}`),
     line(`envio a frio: ${cfg.coldGuard ?? 'warn'} a partir de US$ ${cfg.coldGuardUsd ?? 1}`),
   ]
 }

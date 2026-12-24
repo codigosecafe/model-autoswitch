@@ -16,7 +16,7 @@ export type ReadMap = Record<string, ReadRecord>
 export const isFullRead = (a: { offset?: unknown; limit?: unknown; pages?: unknown }): boolean =>
   a.offset === undefined && a.limit === undefined && a.pages === undefined
 
-export const readSig = (s: { size: number; mtimeMs: number }): string => `${s.size}:${Math.trunc(s.mtimeMs)}`
+export const readSig = (s: { size: number; mtimeMs: number }): string => `${s.size}:${s.mtimeMs}`
 
 /** `stub` só quando o arquivo está igual ao que foi lido e essa leitura ainda está na conversa. */
 export function decideRead(prev: ReadRecord | undefined, sig: string, inContext: boolean): 'stub' | 'read' {

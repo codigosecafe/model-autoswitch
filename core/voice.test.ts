@@ -54,3 +54,9 @@ test('Overview fala em amarelo, inclusive no modo compacto, e só uma frase em p
   expect(draw(11).length).toBe(1)
   expect(draw(40)[0]!.text).toBe('  ⚡ Fiquei no Sonnet: é uma tarefa comum.')
 })
+
+test('Opus não confirmado tem voz própria e não vaza o código', () => {
+  const ev = (type: LiveEvent['type'], tier: Tier, from?: Tier): LiveEvent => ({ at: 1, type, origin: 'request', reason: 'hard reasoning keyword; opus not approved', tier, from })
+  expect(first([ev('MODEL_RETAINED', 'sonnet')])).toBe('Fiquei no Sonnet: o Opus depende do seu sim, e ele não veio.')
+  expect(first([ev('MODEL_SWITCH_REQUESTED', 'sonnet', 'haiku')])).toBe('Pedi para passar do Haiku para o Sonnet: esse pedido exige raciocínio mais forte.')
+})

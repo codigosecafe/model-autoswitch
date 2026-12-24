@@ -12,9 +12,9 @@ O teto automático cresce só com metade da economia **comprovada**; teto do usu
 
 ## Ciclo
 
-`onIdle` (fim do turno) marca o ping para 90% do prazo → `fire` decide de novo, reserva no livro do dia com escrita condicional, envia, confere o recibo → `onActivity` (primeira requisição do turno) cancela tudo → `creditPause` credita se a leitura provar.
+`onIdle` (fim do turno) agenda avaliação 10% antes da expiração, com margem mínima de 45 s → `fire` decide de novo, reserva no livro do dia com escrita condicional, envia, confere o recibo → `onActivity` (primeira requisição do turno) cancela tudo → `creditPause` credita se a leitura provar.
 
-`gen` muda a cada atividade: uma resposta atrasada não mexe na conversa nova. Com rota ativa o ping usa `complete`, nunca `fork`.
+`gen` muda a cada atividade: uma resposta atrasada não mexe na conversa nova. Com rota ativa o ping usa `complete({ from: {}, model })`. Exija leitura de pelo menos metade do prefixo e escrita abaixo de 10% da leitura. Verifique modelo, prazo original e validade na retomada. Só avance o acumulador diário após `ifVersion` aceito.
 
 ## Trocas
 

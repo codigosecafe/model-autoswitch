@@ -5,21 +5,10 @@
 //
 // OBSERVADO sobre o que ficou no transcript: se o RTK (ou outro filtro) estava ativo, o número é o resíduo depois dele.
 // Saída grande que o Claude Code gravou em arquivo e erros (exit ≠ 0) contam no total e passam intactos, como no hook.
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { readFileSync, readdirSync } from 'node:fs'
+import './load.mjs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-
-registerHooks({
-  resolve(spec, ctx, next) {
-    if (spec.startsWith('.') && ctx.parentURL) for (const ext of ['.ts', '/index.ts']) {
-      const p = resolve(dirname(fileURLToPath(ctx.parentURL)), spec + ext)
-      if (existsSync(p)) return next(pathToFileURL(p).href, ctx)
-    }
-    return next(spec, ctx)
-  },
-})
+import { join } from 'node:path'
 const { ADAPTERS, parseCommand, createEngine } = await import('../core/output/index.ts')
 const optimize = createEngine(ADAPTERS)
 

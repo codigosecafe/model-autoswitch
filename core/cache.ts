@@ -25,8 +25,9 @@ type CacheUsage = {
 
 /** Registra o que a API reportou. `at` é o envio da requisição: erra para menos na validade. */
 export function observeCache(reg: CacheRegistry, tier: Tier, model: string, u: CacheUsage, at: number, reported?: Ttl): CacheRegistry {
+  if ((reg[tier]?.at ?? -Infinity) > at) return reg
   const ttl: Ttl =
-    (u.ephemeral_5m_input_tokens ?? 0) > 0 ? '5m' : (u.ephemeral_1h_input_tokens ?? 0) > 0 ? '1h' : (reported ?? reg[tier]?.ttl ?? '5m')
+    (u.ephemeral_5m_input_tokens ?? 0) > 0 ? '5m' : (u.ephemeral_1h_input_tokens ?? 0) > 0 ? '1h' : (reported ?? (reg[tier]?.model === model ? reg[tier]?.ttl : undefined) ?? '5m')
   const read = u.cache_read_input_tokens
   const write = u.cache_creation_input_tokens
   return { ...reg, [tier]: { model, tokens: read + write, at, ttl, read, write } }
@@ -36,6 +37,7 @@ export const expiryOf = (e: CacheEntry): number => e.at + TTL_MS[e.ttl]
 
 export function cacheStatus(e: CacheEntry | undefined, now: number): CacheStatus {
   if (!e) return 'unknown'
+  if (!Number.isFinite(e.tokens) || !Number.isFinite(e.at) || e.at > now || !Object.hasOwn(TTL_MS, e.ttl)) return 'unknown'
   if (e.tokens <= 0) return 'cold'
   return now < expiryOf(e) ? 'warm' : 'expired'
 }
@@ -205,7 +207,7 @@ export function decideKeep(i: KeepInput): KeepDecision {
   const used = Math.max(0, ...(i.limits ?? []))
   if (used > 100 - k.reserve) return no(`limite do plano em ${Math.round(used)}%`, about)
   if ((i.others ?? 0) >= budget.sessions) return no('outras sessões já mantêm cache', about)
-  if (cost.ping > budget.request) return no('ping caro demais para o contexto atual', about)
+  if (!(cost.ping > 0) || cost.ping > budget.request) return no('ping caro demais para o contexto atual', about)
   const room = Math.min(budget.pause - i.spent.pause, budget.session - i.spent.session, budget.day - i.spent.day)
   const pings = Math.floor(room / cost.ping + 1e-9)
   if (pings < 1) return no('orçamento atingido', about)
@@ -311,7 +313,9 @@ export const othersHolding = (d: DayLedger, me: string, now: number): number =>
   Object.entries(d.holders).filter(([id, until]) => id !== me && until > now).length
 
 /** Reserva o custo do ping antes de enviá-lo; undefined quando outra sessão já usou o orçamento ou a vaga. */
-export function reserve(d: DayLedger, me: string, cost: number, until: number, b: Budget, now: number): DayLedger | undefined {
+export function reserve(d: DayLedger, me: string, cost: number, until: number, b: Budget, now: number, previousExpiry = now): DayLedger | undefined {
+  // Só quem viu a última renovação pode prolongar uma reserva desta mesma sessão.
+  if ((d.holders[me] ?? 0) > Math.max(now, previousExpiry)) return undefined
   if (d.keepUsd + cost > b.day + 1e-9 || othersHolding(d, me, now) >= b.sessions) return undefined
   const holders = Object.fromEntries(Object.entries(d.holders).filter(([, t]) => t > now))
   return { ...d, keepUsd: d.keepUsd + cost, pings: d.pings + 1, holders: { ...holders, [me]: until } }

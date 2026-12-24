@@ -3,6 +3,7 @@
 export type Fixture = { id: string; command: string; tool: string; version: string; exit: number; origin: 'captured' | 'synthetic'; cut?: true; keep: string[]; output: string }
 
 export const FIXTURES: Fixture[] = [
+  { id: 'files', command: 'git ls-files', tool: 'git ls-files', version: 'synthetic', exit: 0, origin: 'synthetic', keep: ['x20.ts'], output: Array.from({ length: 30 }, (_, i) => `packages/checkout/lib/actions/x${i}.ts`).join('\n') },
   { id: "npm10-install", command: "npm install", tool: "npm", version: "10.9.8", exit: 0, origin: 'captured', keep: ["deprecated request@2.88.2","11 vulnerabilities (5 moderate, 1 high, 5 critical)","added 214 packages"], output: [
     "npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me",
     "npm warn deprecated uuid@3.4.0: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).",

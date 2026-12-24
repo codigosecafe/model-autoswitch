@@ -10,6 +10,7 @@ const CAUSE: readonly [RegExp, string][] = [
   [/classified simple|simple request/, 'esse pedido é simples'],
   [/classified standard/, 'é uma tarefa comum'],
   [/classified hard|hard reasoning keyword/, 'esse pedido exige raciocínio mais forte'],
+  [/high risk operation/, 'essa operação é de alto risco'],
   [/stack trace/, 'veio um erro com pilha de chamadas para investigar'],
   [/continuation: same task/, 'é continuação da mesma tarefa'],
   [/depends on the conversation/, 'esse pedido sozinho não diz o quanto é difícil'],
@@ -25,6 +26,8 @@ function cause(reason: string): string {
 
 function stayed(e: LiveEvent, s: State, cfg: Config, isLatest: boolean): string {
   const at = e.tier ? `Fiquei no ${NAME[e.tier]}` : 'Não mexi no modelo'
+  const refused = '; opus not approved'
+  if (e.reason.endsWith(refused)) return e.tier === 'opus' ? stayed({ ...e, reason: e.reason.slice(0, -refused.length) }, s, cfg, isLatest) : `${at}: o Opus depende do seu sim, e ele não veio.`
   const { reason } = e
   if (reason === 'mode off') return 'Estou desligado.'
   if (reason === 'current model unknown') return 'Não conheço o modelo desta sessão, então não mexo nele.'

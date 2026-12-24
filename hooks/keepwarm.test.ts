@@ -86,7 +86,7 @@ const act = ($: any, action: string) => $.tool.call({ tool: 'mcp__model-autoswit
 const text = async ($: any, action: string): Promise<string> => JSON.stringify(await act($, action))
 const submit = ($: any, t = 'continue', over = {}) => $.prompt.submit({ text: t, wait: false, origin: { kind: 'composer' }, ...over })
 const step = async ($: any, w: World, over = {}) => {
-  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: w.session, messageCount: 1, ...over })) void _
+  for await (const _ of $.turn.step({ turnId: 't' + w.asked.length, index: 0, model: w.session, messageCount: 1, ...over })) void _
 }
 const done = ($: any, over = {}) => $.turn.complete({ turnId: 't', answer: 'ok', ...over })
 const turn = async ($: any, w: World, t = 'continue') => { await submit($, t); await step($, w); await done($); await w.clock.settle() }
@@ -417,4 +417,40 @@ test('fim do turno guarda só modelo, tamanho e hora da conversa', ON, async ($:
   await turn($, w, 'segredo do usuário')
   expect(Object.keys(w.stored.get('sessions').s1).sort()).toEqual(['at', 'model', 'read', 'tokens', 'ttl', 'write'])
   expect(JSON.stringify([...w.stored]).includes('segredo')).toBe(false)
+})
+
+test('sem sucesso falso por leitura residual de 10 tokens', ON, async ($: any, on: any) => {
+  const w = engine($, on)
+  w.ping = () => ({ isAnswered: true, usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 } })
+  await start($)
+  await turn($, w)
+  await wait(w, 180)
+  expect(w.sent.length).toBe(1)
+  expect(await text($, 'history')).toMatch(/CACHE_PING_FAILED/)
+  expect(day(w).avoidedUsd).toBe(0)
+})
+
+test('conflitos esgotados no flush preservam delta para o próximo turno', ON, async ($: any, on: any) => {
+  const w = engine($, on)
+  await start($)
+  w.conflicts = 25
+  await turn($, w)
+  await turn($, w)
+  expect(day(w).costUsd > 1).toBe(true)
+})
+
+test('recusa não arma manutenção automática', ON, async ($: any, on: any) => {
+  const w = engine($, on)
+  await start($)
+  await step($, w)
+  await done($, { reason: 'refusal' })
+  await wait(w, 100)
+  expect(w.sent.length).toBe(0)
+})
+
+test('outro plugin não autoriza manutenção por command.run', async ($: any, on: any) => {
+  const w = engine($, on)
+  await start($)
+  await $.command.run({ command: 'autoswitch', args: 'keepwarm continuity', origin: { kind: 'plugin', name: 'other' } })
+  expect(w.stored.has('keepwarm:global')).toBe(false)
 })

@@ -5,7 +5,7 @@
 1. Modo `off` ou modelo de sessão desconhecido: manter.
 2. Regra do usuário (`extraRules`), depois as pesadas, stack trace e as leves.
 3. Sem regra e o texto só autoriza seguir ("sim", "pode continuar"): modelo da tarefa.
-4. Classificador: `simple` → haiku, `standard` → sonnet, `hard` → opus, `unclear` → modelo da tarefa. Sem resposta em 4 s ou com erro: idem.
+4. Classificador opcional e pago (`useClassifier` começa falso). Sem chamada em retrabalho, continuação ou intervalo min=max. Rótulos disponíveis: `simple` → haiku, `standard` → sonnet, `hard` → opus, `unclear` → modelo da tarefa. Sem resposta em 4 s ou com erro: idem.
 5. Classificador desligado: `defaultTier`.
 6. Segundo retrabalho seguido: sobe um nível.
 7. Limites `minTier`/`maxTier` e piso do Sonnet acima de `haikuMaxContext`.
@@ -26,7 +26,7 @@ A rota é fixa até a próxima decisão. Trocar só por um turno pagaria a reesc
 | Subir por retrabalho repetido | não | não |
 | Subir além do modelo do usuário | sim | barrado com cache quente acima de `contextLimit`, salvo se o destino também está em cache |
 | Regra forte (`!`) para cima | não | não |
-| Regra forte para baixo | sim | não |
+| Regra forte para baixo | sim | só com ganho positivo |
 
 O silêncio manual vale para todos.
 
@@ -42,3 +42,11 @@ O silêncio manual vale para todos.
 ## Ao mudar uma regra
 
 Adicionar o caso em `CASES`. Nunca ajustar regra olhando `HOLDOUT`: se ele precisar mudar, trocar o conjunto e registrar.
+
+## Confirmação do Opus
+
+- `core/approve.ts` decide quando perguntar; `approveOpus` em `hooks/register.tsx` pergunta. `decide()` não sabe da confirmação.
+- Só um "sim" exato sobe. Fechar, texto livre, `-p` ou "não perguntar mais" refazem a decisão com teto no Sonnet.
+- Sessão em Opus ou `minModel: opus` não pergunta: a pessoa já escolheu. Meio do turno não pergunta e para no Sonnet.
+- A palavra que disparou a regra aparece só na pergunta. Nunca em evento, log ou estado.
+- Caso real de 24/12/2026: "investigação" e "arquitetura" num texto colado levaram uma sessão Sonnet ao Opus, e os prompts ambíguos seguintes a mantiveram lá, ao dobro do custo.

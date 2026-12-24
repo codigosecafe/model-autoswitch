@@ -23,6 +23,19 @@ export const DEFAULT_PRICES: PriceTable = {
   haiku: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, cacheWrite1h: 0.2, longOver: 100_000, longFactor: 5 },
 }
 
+/** IDs observados com tarifa diferente da família atual. Sobrescrita explícita tem prioridade. */
+export function pricesForModel(model: string | undefined, tier: Tier, prices: PriceTable): PriceTable {
+  if (!model || prices[tier] !== DEFAULT_PRICES[tier]) return prices
+  const id = model.toLowerCase()
+  const input = tier === 'haiku' && /haiku-4[.-]5\b/.test(id) ? 1
+    : tier === 'sonnet' && /sonnet-4(?:[.-][56])?\b/.test(id) ? 3
+    : tier === 'opus' && /opus-(?:4[.-][5678]|5(?![.-]\d))\b/.test(id) ? 5
+    : tier === 'opus' && /opus-4(?![.-][2-9]\b)\b/.test(id) ? 15 : 0
+  if (input) return { ...prices, [tier]: { input, output: input * 5, cacheRead: input / 10, cacheWrite: input * 1.25, cacheWrite1h: input * 2 } }
+  if (tier === 'sonnet' && /sonnet-5(?![.-]\d)\b/.test(id)) return { ...prices, sonnet: { ...prices.sonnet, cacheRead: 0.2 } }
+  return prices
+}
+
 /** Mescla uma tabela parcial (JSON do usuário) sobre a padrão; ignora lixo. */
 export function mergePrices(json: string | undefined): PriceTable {
   if (!json) return DEFAULT_PRICES
@@ -33,12 +46,12 @@ export function mergePrices(json: string | undefined): PriceTable {
       const p = raw?.[t]
       if (p && typeof p === 'object') {
         const merged = { ...DEFAULT_PRICES[t] }
-        for (const k of Object.keys(merged) as (keyof Price)[]) {
+        for (const k of ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'longOver', 'longFactor'] as const) {
           const v = p[k]
-          if (typeof v === 'number' && v >= 0) merged[k] = v
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) merged[k] = v
         }
         // Tabela antiga do usuário, sem o preço de 1 h: mantém a proporção oficial (2x contra 1,25x a entrada).
-        if (p.cacheWrite !== undefined && p.cacheWrite1h === undefined) merged.cacheWrite1h = merged.cacheWrite * 1.6
+        if (typeof p.cacheWrite === 'number' && Number.isFinite(p.cacheWrite) && p.cacheWrite >= 0 && p.cacheWrite1h === undefined) merged.cacheWrite1h = merged.cacheWrite * 1.6
         out[t] = merged
       }
     }
@@ -78,7 +91,7 @@ export type SwitchScenario = { contextTokens: number; cacheWarm: boolean; cacheT
  */
 export function expectedSaving(from: Tier, to: Tier, s: SwitchScenario, prices: PriceTable): number {
   const cost = (tier: Tier, warm: number): number => {
-    const p = priceAt(tier, s.contextTokens, prices)
+    const p = priceAt(tier, s.contextTokens + NEW_TOKENS, prices)
     const write = s.cacheTtl === '1h' ? p.cacheWrite1h : p.cacheWrite
     const requests = Math.max(1, s.turns * STEPS)
     const first = warm * p.cacheRead + (s.contextTokens - warm) * write

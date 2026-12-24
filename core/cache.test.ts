@@ -163,3 +163,18 @@ test('o teto automático cresce só com economia comprovada, e o do usuário nã
   expect(budgetOf('adaptive', 2, 0, {}, won).day).toBeGreaterThan(budgetOf('adaptive', 2, 0).day)
   expect(budgetOf('adaptive', 2, 0, { day: 0.1 }, won).day).toBe(0.1)
 })
+
+test('relógio regressivo, versão nova e recibo atrasado não prolongam o cache', () => {
+  const u = { cache_read_input_tokens: 10, cache_creation_input_tokens: 0 }
+  const r = { opus: entry({ at: 10 }) }
+  expect(cacheStatus(r.opus, 9)).toBe('unknown')
+  expect(observeCache(r, 'opus', 'x', u, 9)).toEqual(r)
+  expect(observeCache(r, 'opus', 'x', u, 11).opus!.ttl).toBe('5m')
+})
+
+test('não reserva duas vezes a mesma pausa de uma sessão', () => {
+  const b = budgetOf('adaptive', 1, 100)
+  const d = reserve(emptyDay(), 's', 0.01, 100, b, 10)!
+  expect(reserve(d, 's', 0.01, 101, b, 11, 20)).toBe(undefined)
+  expect(reserve(d, 's', 0.01, 190, b, 90, 100)!.pings).toBe(2)
+})
