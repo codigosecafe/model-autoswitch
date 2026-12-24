@@ -14,6 +14,12 @@
       "description": "Mostra o estado do autoswitch na linha de status do terminal, depois da sua.",
       "default": true
     },
+    "filterOutput": {
+      "type": "boolean",
+      "title": "Reduzir saída de comandos",
+      "description": "Omite progresso e repetição da saída de comandos conhecidos antes de ela entrar na conversa. Erros e avisos ficam. Vale no modo auto; em dry-run só mede.",
+      "default": true
+    },
     "dedupeReads": {
       "type": "boolean",
       "title": "Deduplicar releituras",

@@ -55,6 +55,7 @@ import {
 } from '../core'
 import { creditPause, hasRival, onActivity, onEnd, onIdle, onModelChange, onPrefixGone, recall, refresh, setPolicy, startKeep, type Pause } from './keepwarm'
 import { effective, emit, plainId, timeOf } from './state'
+import { outputText, outputView, reduceOutput } from './output'
 
 const LOG_MAX = 20
 const CLASSIFIER_TIMEOUT_MS = 4000
@@ -119,19 +120,20 @@ function readConfig(o: Readonly<Record<string, unknown>>): Config {
 export const register: Register = (on, options) => {
   const base = readConfig(options)
   const prices = mergePrices(typeof options.prices === 'string' ? options.prices : undefined)
+  const filterOutput = options.filterOutput !== false
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'autoswitch',
       description: 'Troca automática de modelo para reduzir custo',
-      argumentHint: '[on|off|dry-run|status|live|cache|keepwarm <política>]',
+      argumentHint: '[on|off|dry-run|status|live|cache|output|keepwarm <política>]',
     })
     await $.tool.register({
       name: 'autoswitch',
       description: 'Mostra o status do model-autoswitch ou muda o modo (on, off, dry-run); live abre o painel e cache mostra o estado do cache. Use quando o usuário pedir /autoswitch.',
       inputSchema: {
         type: 'object',
-        properties: { action: { type: 'string', enum: ['status', 'on', 'off', 'dry-run', 'live', 'cache'] } },
+        properties: { action: { type: 'string', enum: ['status', 'on', 'off', 'dry-run', 'live', 'cache', 'output'] } },
       },
       isDeferred: false,
     })
@@ -255,7 +257,7 @@ export const register: Register = (on, options) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, prices, e.args, true) }))
+  on('command.run', { command: 'autoswitch' }, async ($, e) => ({ text: await runAutoswitch($, base, prices, e.args, true, filterOutput) }))
 
   // Mesma ação por ferramenta: serve onde o app não roteia o slash command do plugin (ex.: Desktop).
   // Releitura completa e sem mudança vira referência, se a leitura anterior ainda está na conversa.
@@ -278,6 +280,17 @@ export const register: Register = (on, options) => {
     return out
   }).catch(($, e, next) => next(e))
 
+  // Saída de comandos: o comando roda como veio; só o texto que entra na conversa encurta. Não altera o prefixo em cache.
+  // Sem `.catch` que chame `next`: repetir `next` rodaria o comando duas vezes. `reduceOutput` não lança.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const out = await next(e)
+    if (!filterOutput) return out
+    const mode = await effective($, base).then(c => c.mode, () => 'off' as const)
+    // O modelo de um subagente não é conhecido aqui: conta caracteres, sem US$.
+    const tier = e.agentId ? undefined : await read($, stateAtom).then(s => normalizeState(s).last?.tier, () => undefined)
+    return reduceOutput($, e.command, out, mode, tier, prices)
+  })
+
   // Painel lateral: só lê o estado que o motor já grava; nada é calculado aqui nem vai ao contexto.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -290,9 +303,12 @@ export const register: Register = (on, options) => {
     // Um só temporizador: cada redesenho substitui o anterior.
     paneTimer?.cancel()
     paneTimer = $.clock.after(PANE_REFRESH_MS, () => { paneTimer = null; $.ui.invalidate('ui.render') })
+    const out = await outputView($, filterOutput, cfg.mode)
     return (
       <Box flexDirection="column">
         {panelRows(model).map(r => <Text dimColor={r.dim}>{r.text}</Text>)}
+        <Text> </Text>
+        {out.map(r => <Text dimColor={r.dim}>{r.text}</Text>)}
         <Text> </Text>
         <Text>AUTOKEEPWARM: escolha a política ({scope === 'global' ? 'todas as sessões' : 'só este projeto'})</Text>
         <Box flexDirection="row" gap={1}>
@@ -310,7 +326,7 @@ export const register: Register = (on, options) => {
     // Os argumentos vêm ao lado de `tool` no evento, não dentro de `input`.
     const { action } = e as { action?: unknown }
     // Autorizar gasto (política de cache) é só do usuário: pelo comando, pelo painel ou pela configuração.
-    return { result: await runAutoswitch($, base, prices, typeof action === 'string' ? action : 'status', false) }
+    return { result: await runAutoswitch($, base, prices, typeof action === 'string' ? action : 'status', false, filterOutput) }
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -480,7 +496,7 @@ async function guardColdSend($: any, cfg: Config, state: State, usage: any, targ
   return undefined
 }
 
-async function runAutoswitch($: any, base: Config, prices: PriceTable, args: string, byUser: boolean): Promise<string> {
+async function runAutoswitch($: any, base: Config, prices: PriceTable, args: string, byUser: boolean, filterOutput: boolean): Promise<string> {
   const arg = args.trim().toLowerCase()
   // Visões só de leitura: não mudam o modo nem gravam nada.
   const views: Record<string, () => Promise<string>> = {
@@ -490,8 +506,10 @@ async function runAutoswitch($: any, base: Config, prices: PriceTable, args: str
     historico: async () => historyText(await read($, eventsAtom)),
     context: async () => contextView($, base, prices),
     contexto: async () => contextView($, base, prices),
-    config: async () => configText(await effective($, base)),
-    configuracao: async () => configText(await effective($, base)),
+    config: async () => `${configText(await effective($, base))}\nredução da saída de comandos: ${filterOutput ? 'ligada' : 'desligada'}`,
+    configuracao: async () => `${configText(await effective($, base))}\nredução da saída de comandos: ${filterOutput ? 'ligada' : 'desligada'}`,
+    output: async () => outputText($, filterOutput, (await effective($, base)).mode),
+    saida: async () => outputText($, filterOutput, (await effective($, base)).mode),
     report: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
     relatorio: async () => reportMarkdown(normalizeState(await read($, stateAtom)), await effective($, base), await read($, eventsAtom), Date.now()),
   }

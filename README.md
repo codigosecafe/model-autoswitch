@@ -49,6 +49,7 @@ Reinicie o Claude Code depois. Para confirmar a versão, veja `version` em `~/.c
 /autoswitch history    # últimos eventos MODEL_* da sessão (até 20)
 /autoswitch context    # última requisição, cache lido e o que ocupa o contexto (memória, skills, MCPs)
 /autoswitch config     # configuração efetiva, sem alterar nada
+/autoswitch output     # o que saiu da saída de comandos, por ferramenta
 /autoswitch report     # relatório em Markdown para copiar (não grava arquivo)
 ```
 
@@ -84,6 +85,25 @@ Ele nunca age durante um turno, para no fim da sessão, no limite do orçamento,
 
 O ganho estimado é modesto: 1% a 6% do custo de lista com cache de 1 h, no uso medido. Veja [a auditoria](docs/auditoria-2026-12-23-cache.md).
 
+## Saída de comandos
+
+No modo `auto`, o plugin encurta a saída de comandos conhecidos antes de ela entrar na conversa: progresso, avisos de versão nova, testes aprovados, diagnósticos idênticos e o caminho repetido do `grep`. O comando roda como você escreveu. Erros, avisos e vulnerabilidades ficam, e um resumo diz o que saiu. Comando com falha, ou que o plugin não entende com certeza, passa intacto. É local, sem LLM e sem depender do RTK.
+
+| Suporte testado | Versões capturadas | O que sai |
+| --- | --- | --- |
+| npm, npx | 9.9, 10.9, 12.2 | aviso de versão, financiamento, testes aprovados (Vitest, Jest) |
+| Yarn Classic | 1.22 | testes aprovados |
+| Yarn Berry | 3.8, 4.5 | uma linha por download, etapas |
+| pnpm, pnpx | 8.15, 12.5 | progresso, aviso de versão, store, testes aprovados |
+| Bun, bunx | 1.1, 1.5 | testes aprovados |
+| Corepack | com Yarn 4.5 | o do gerenciador chamado |
+| .NET (`restore`, `build`, `test`) | SDK 8, inglês e português | restauração, artefatos, diagnóstico repetido |
+| Cargo (`build`, `check`, `clippy`, `test`) | 1.98 | crates compiladas, testes aprovados |
+| `grep`, `rg`, `git grep` com número de linha | BSD grep | nada: só agrupa por arquivo |
+| `gh run view --log` | formato atual, fixture sintética | nada: só agrupa por job e passo |
+
+Outras ferramentas passam sem alteração. O ganho depende do uso: no uso medido foi de 1,2% do texto de Bash, com o RTK também ativo. Detalhes em `docs/motor-de-saida-2026-12-23.md`.
+
 ## Economia medida
 
 O plugin mede cada requisição da conversa principal, e o `/autoswitch status` mostra:
@@ -108,6 +128,7 @@ São preços de lista aplicados aos tokens que a API reporta, então a fatura po
 | `expectedTurns` | `8` | turnos assumidos na estimativa de economia |
 | `haikuMaxContext` | `150000` | acima disso o piso é o Sonnet |
 | `useClassifier` | `true` | usar o Haiku nos casos em dúvida |
+| `filterOutput` | `true` | omite progresso e repetição da saída de comandos conhecidos (só em `auto`; em `dry-run` mede) |
 | `extraRules` | vazio | uma por linha, `modelo[!]: regex` (`!` = regra forte) |
 | `autoKeepwarm` | `off` | política inicial: `off`, `adaptive`, `economic` ou `continuity`; o painel e o comando valem sobre ela |
 | `keepwarmDailyUsd` / `keepwarmSessionUsd` | `0` | tetos do AutoKeepwarm em preço de lista; `0` calcula pelo seu uso |
@@ -157,5 +178,7 @@ Claude Code plugin that switches the model (haiku, sonnet, opus) per prompt to c
 **Use:** `/autoswitch status | dry-run | on | off`. Options are listed in the table above and appear in `/config` as `model-autoswitch.*`.
 
 **Cache:** the plugin tracks each model's prompt cache, warns before a costly cold resend, and can keep the cache warm during pauses (`/autoswitch keepwarm adaptive`). Keep-warm spends tokens, so it is **off until you allow it**.
+
+**Command output:** in `auto` mode the plugin also trims known command output (npm, Yarn, pnpm, Bun, .NET, Cargo, `grep -n`) before it enters the conversation: progress, passing tests, repeated paths. Commands run exactly as typed; failures and anything it does not recognise pass through untouched. Local, no LLM call. Turn it off with `filterOutput`.
 
 **Limits:** measured savings use list prices on the tokens the API reports (your invoice may differ), the per-switch figure is an estimate; only the main session model is switched; the `core/` folder is agent-agnostic so a Codex adapter can reuse it later.

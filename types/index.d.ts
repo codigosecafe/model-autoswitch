@@ -64,6 +64,17 @@ declare module 'claude-code' {
       day: { costUsd: number; sessionUsd: number; classifierUsd: number; keepUsd: number; avoidedUsd: number; pings: number; holders: Record<string, number> }
       /** Onde os botões do painel gravam a política. */
       scope: 'global' | 'project'
+      /** Redução da saída de comandos: caracteres observados; `usd` é estimativa. */
+      output: {
+        seen: number
+        seenChars: number
+        applied: number
+        savedChars: number
+        measured: number
+        wouldChars: number
+        usd: number
+        byTool: Record<string, { n: number; chars: number }>
+      }
     }
   }
 }

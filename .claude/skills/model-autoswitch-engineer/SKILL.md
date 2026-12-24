@@ -20,6 +20,7 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 | Cache: registro por modelo, políticas, orçamento, envio a frio | `core/cache.ts` |
 | AutoKeepwarm: pausas, ping, livro do dia | `hooks/keepwarm.ts` |
 | Composição do contexto | `core/health.ts` |
+| Redução da saída de comandos (motor, adaptadores, contabilidade) | `core/output/`, `hooks/output.ts` |
 | Avaliação | `eval/` |
 
 `core/` não importa `claude-code` nem usa `$`. Novo fornecedor é novo adaptador, não `if` no core.
@@ -30,6 +31,7 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 - Preço, cache, "quanto economizou": `references/cost-model.md`
 - Cache, AutoKeepwarm, preaquecer, compactar: `references/cache-policy.md`
 - Medir ou comparar: `references/evaluation.md`
+- Saída de comandos, gerenciadores de pacotes, novo ecossistema, RTK: `references/tool-output.md`
 - Hooks, troca de modelo, Codex: `references/platform-capabilities.md`
 - Estado conhecido, problemas e roadmap: `docs/auditoria-*.md`, o mais recente
 
@@ -49,6 +51,7 @@ claude plugin validate . && claude plugin test .
 node eval/replay.mjs --days 30 --policy "antes=/caminho/do/core/antigo"
 node eval/cache.mjs --from 30        # e --to 30, o período fora da amostra
 node eval/classifier.mjs
+node eval/output.mjs --days 30   # saída de comandos
 ```
 
 Os replays são locais e grátis. O `classifier.mjs` gasta tokens (frações de centavo).
@@ -72,11 +75,13 @@ Cada uma tem teste; mudar qualquer uma exige evidência e registro.
 - Descer exige economia líquida esperada positiva, contando a reescrita do cache.
 - Falha do plugin nunca bloqueia nem altera o prompt.
 - O classificador só devolve um rótulo da lista. O texto classificado é dado, nunca instrução.
-- Subagentes, fallback do motor e modelos fora das faixas (Fable) não são tocados.
+- O modelo de subagentes, do fallback do motor e fora das faixas (Fable) não é trocado. A redução da saída de comandos vale neles, sem estimar US$.
 - `dry-run` é o padrão e não altera requisição nenhuma.
-- Log e estado não guardam texto de prompt.
+- Log e estado não guardam texto de prompt nem saída de comando.
 - Só o usuário autoriza gasto de manutenção: comando, painel ou configuração. A ferramenta que o modelo chama não pode.
 - Nenhum ping durante um turno, depois do fim da sessão, com o modo `off` ou logo após uma falha.
+- Saída de comando só encurta com filtro seguro e testado; na dúvida, passa intacta. Erro, aviso e exit code nunca se perdem, e o comando do usuário não muda.
+- Não declarar suporte a ferramenta sem fixture e teste.
 
 ## Ao afirmar economia
 
