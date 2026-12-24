@@ -160,6 +160,10 @@ export const needsClassifier = (prompt: string, cfg: Config): boolean =>
   matchRules(prompt, cfg.extraRules) === undefined &&
   !isContinuation(prompt)
 
+/** A política queria trocar e uma trava segurou. */
+export const isHeld = (d: Pick<Decision, 'wouldSwitch' | 'reason'>): boolean =>
+  !d.wouldSwitch && /switch not worth it|^cooldown$|^manual \/model respected$/.test(d.reason)
+
 /** Atualiza o estado depois de um prompt tratado. */
 export function afterPrompt(state: State, prompt: string, d: Decision, didSwitch: boolean): State {
   return {
@@ -170,6 +174,15 @@ export function afterPrompt(state: State, prompt: string, d: Decision, didSwitch
     switches: state.switches + (didSwitch ? 1 : 0),
     resume: didSwitch ? (d.target === 'haiku' ? (d.from ?? null) : null) : state.resume,
     estSavedUsd: state.estSavedUsd + (didSwitch ? d.estSavingUsd : 0),
+    tally: {
+      ...state.tally,
+      up: state.tally.up + (didSwitch && d.from && rank(d.target) > rank(d.from) ? 1 : 0),
+      down: state.tally.down + (didSwitch && d.from && rank(d.target) < rank(d.from) ? 1 : 0),
+      held: state.tally.held + (isHeld(d) ? 1 : 0),
+      advised: state.tally.advised + (d.wouldSwitch && !didSwitch ? 1 : 0),
+      reworks: state.tally.reworks + (isRework(prompt) ? 1 : 0),
+      escalations: state.tally.escalations + (didSwitch && d.reason.includes('rework escalation') ? 1 : 0),
+    },
   }
 }
 

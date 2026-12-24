@@ -1,6 +1,6 @@
 {
   "name": "model-autoswitch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Troca o modelo do Claude Code (haiku, sonnet, opus) por prompt para reduzir custo, protegendo o cache. Começa em dry-run.",
   "author": {
     "name": "Claudio Lino"
@@ -8,10 +8,22 @@
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
+    "autoOpen": {
+      "type": "boolean",
+      "title": "Abrir o painel sozinho",
+      "description": "Abre o painel lateral em toda sessão, sem tirar o foco do prompt. A escolha feita no painel ou em /autoswitch live auto|manual vale sobre esta opção.",
+      "default": false
+    },
     "statusLine": {
       "type": "boolean",
       "title": "Linha de status",
       "description": "Mostra o estado do autoswitch na linha de status do terminal, depois da sua.",
+      "default": true
+    },
+    "filterOutput": {
+      "type": "boolean",
+      "title": "Reduzir saída de comandos",
+      "description": "Omite progresso e repetição da saída de comandos conhecidos antes de ela entrar na conversa. Erros e avisos ficam. Vale no modo auto; em dry-run só mede.",
       "default": true
     },
     "dedupeReads": {

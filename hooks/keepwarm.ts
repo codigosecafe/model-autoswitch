@@ -5,12 +5,15 @@ import { atom, read, update } from 'claude-code'
 import {
   POLICIES, addPause, avoidedUsd, cacheStatus, compactAdvice, decideKeep, emptyDay, expiryOf, initialKeep, initialState, isWarmReceipt, normalizeDay, normalizeState,
   othersHolding, pingPeriod, reserve, tierOf, usageCost, TTL_MS,
-  type CacheEntry, type Config, type DayLedger, type KeepDecision, type KeepState, type LiveEvent, type Pauses, type Policy, type PriceTable, type State, type Tier,
+  type CacheEntry, type Config, type DayLedger, type KeepDecision, type KeepState, type LiveEvent, type Mode, type Pauses, type Policy, type PriceTable, type State, type Tier,
 } from '../core'
 import { effective, emit, plainId } from './state'
 
 const stateAtom = atom({ plugin: 'model-autoswitch', key: 'state' } as const, initialState())
 const policyAtom = atom({ plugin: 'model-autoswitch', key: 'policy' } as const, null as Policy | null)
+const modeAtom = atom({ plugin: 'model-autoswitch', key: 'mode' } as const, null as Mode | null)
+/** Teto diário escolhido no painel; null = vale a opção do plugin. */
+const budgetAtom = atom({ plugin: 'model-autoswitch', key: 'budget' } as const, null as number | null)
 const dayAtom = atom({ plugin: 'model-autoswitch', key: 'day' } as const, emptyDay() as DayLedger)
 
 const PROMPT = 'Reply with the single word: warm'
@@ -20,6 +23,9 @@ const DAY = 'day:'
 const SEEN = 'sessions'
 const SEEN_MAX = 50
 const KEEP_DAYS = 30
+const BUDGET = 'keepwarm:budget'
+/** Tetos diários oferecidos no painel, em US$ de lista; 0 = calculado pelo uso. */
+export const BUDGETS = [0, 0.5, 1, 2, 5] as const
 const MIN = 60_000
 
 /** Só o processo: um timer por sessão. `gen` muda a cada atividade e invalida o que estava em curso. */
@@ -140,6 +146,8 @@ async function policyOf($: any, base: Config): Promise<Policy> {
   const chosen = asPolicy(await $.store.get(await prefKey($, 'project'))) ?? asPolicy(await $.store.get(await prefKey($, 'global'))) ?? base.autoKeepwarm ?? 'off'
   const policy = (await effective($, base)).mode === 'off' ? 'off' : chosen
   await update($, policyAtom, () => policy)
+  const budget = await $.store.get(BUDGET)
+  await update($, budgetAtom, () => (typeof budget === 'number' && budget >= 0 ? budget : null))
   return policy
 }
 
@@ -161,6 +169,23 @@ export async function refresh($: any, base: Config, prices: PriceTable): Promise
   disarm()
   await policyOf($, base)
   if (!live.busy) await plan($, base, prices)
+}
+
+/** Liga, desliga ou deixa só avisando, nesta sessão. Fora do auto não há rota: religar começa do modelo da sessão. */
+export async function setMode($: any, base: Config, prices: PriceTable, mode: Mode): Promise<void> {
+  await update($, modeAtom, () => mode)
+  if (mode !== 'auto') {
+    const { route } = normalizeState(await read($, stateAtom))
+    if (route) await emit($, [{ at: await $.clock.now(), type: 'MANUAL_OVERRIDE', origin: 'user', reason: `você passou o autoswitch para ${mode}` }])
+    await update($, stateAtom, s => ({ ...normalizeState(s), route: null, resume: null }))
+    $.ui.status(undefined)
+  }
+  await refresh($, base, prices).catch(() => undefined)
+}
+
+export async function setBudget($: any, base: Config, prices: PriceTable, usd: number): Promise<void> {
+  await $.store.set(BUDGET, usd)
+  await refresh($, base, prices)
 }
 
 /** Outro plugin já mantém o cache nesta sessão: dois ao mesmo tempo pagariam em dobro. */
@@ -194,7 +219,7 @@ async function evaluate($: any, base: Config, prices: PriceTable, at?: number): 
     dailyAvg: await dailyAverage($, now),
     spent: { pause: k.pauseUsd, session: k.usd, day: day.keepUsd },
     proven: { session: k.avoidedUsd, day: day.avoidedUsd },
-    userBudget: { day: base.keepwarmDailyUsd, session: base.keepwarmSessionUsd },
+    userBudget: { day: (await read($, budgetAtom)) ?? base.keepwarmDailyUsd, session: base.keepwarmSessionUsd },
     lastPing: k.lastPing,
     others: othersHolding(day, await $.session.id(), now),
   })
