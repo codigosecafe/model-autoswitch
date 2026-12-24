@@ -1,9 +1,9 @@
-# Adaptador Codex (futuro)
+# Adaptador Codex (não implementado)
 
-Reservado. A política de decisão vive em `../../core/` e não depende do Claude Code. O adaptador do Codex deve:
+A política de decisão vive em `../../core/` e não depende do Claude Code. Verificado em 2026-12-23 com codex-cli 0.166.0:
 
-1. montar o `Input` (`prompt`, nível atual, tokens de contexto, cache quente) a partir dos ganchos do Codex CLI;
-2. chamar `decide()` e `afterPrompt()` do `core`;
-3. aplicar o modelo escolhido, com um mapa próprio de `haiku | sonnet | opus` para os modelos equivalentes do Codex.
+- **Hooks do Codex não trocam o modelo.** O `UserPromptSubmit` recebe o modelo ativo, mas a saída só acrescenta contexto ou bloqueia o prompt.
+- **`codex app-server`** aceita `model` em `turn/start`, valendo para aquele turno e os seguintes. É o caminho viável, para um cliente próprio (experimental).
+- **`codex exec -m`** permite escolher por execução, num wrapper.
 
-A validar: se o Codex CLI expõe um gancho por prompt e troca de modelo em sessão. Sem isso, o fallback é um wrapper ou profile que escolhe o modelo ao iniciar a sessão.
+Um adaptador deve montar o `Input`, chamar `decide()` e `afterPrompt()`, e aplicar o modelo com um mapa próprio de `haiku | sonnet | opus` e uma tabela de preços própria. Na TUI do Codex, hoje, não há como trocar automaticamente.

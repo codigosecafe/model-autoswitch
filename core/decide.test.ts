@@ -69,11 +69,51 @@ test('cooldown blocks a second switch, a strong upgrade passes', async () => {
   expect(d.shouldSwitch).toBe(true)
 })
 
-test('a big warm context blocks a weak switch and allows a strong one', async () => {
-  const big = base({ prompt: 'implement the endpoint', contextTokens: 400_000, cacheWarm: true })
-  expect(decide(big, auto, initialState()).wouldSwitch).toBe(false)
-  const strong: Config = { ...auto, extraRules: [{ pattern: 'implement', tier: 'sonnet', strong: true }] }
+test('a big warm context blocks a downgrade that would not pay the re-cache', async () => {
+  const big = base({ prompt: 'implement the endpoint', contextTokens: 400_000, cacheWarm: true, cacheTtl: '1h' })
+  expect(decide(big, { ...auto, expectedTurns: 1 }, initialState()).wouldSwitch).toBe(false)
+  expect(decide(big, { ...auto, expectedTurns: 8 }, initialState()).wouldSwitch).toBe(true)
+  const strong: Config = { ...auto, expectedTurns: 1, extraRules: [{ pattern: 'implement', tier: 'sonnet', strong: true }] }
   expect(decide(big, strong, initialState()).wouldSwitch).toBe(true)
+})
+
+test('a big warm context blocks an upgrade above the model the user chose', async () => {
+  const hard = base({ prompt: 'investigate this', currentTier: 'sonnet', contextTokens: 250_000, cacheWarm: true })
+  expect(decide({ ...hard, sessionTier: 'sonnet' }, auto, initialState()).wouldSwitch).toBe(false)
+})
+
+test('going back up to the user model is never held by cost or cooldown', async () => {
+  const hard = base({ prompt: 'investigate this', currentTier: 'sonnet', sessionTier: 'opus', contextTokens: 250_000, cacheWarm: true })
+  const d = decide(hard, auto, { ...initialState(), promptsSinceSwitch: 0, route: 'sonnet' })
+  expect(d.target).toBe('opus')
+  expect(d.shouldSwitch).toBe(true)
+})
+
+test('repeated rework escalates even with a big warm context', async () => {
+  const d = decide(
+    base({ prompt: 'ainda falha', currentTier: 'sonnet', sessionTier: 'sonnet', classified: 'standard', contextTokens: 250_000, cacheWarm: true }),
+    auto,
+    { ...initialState(), strikes: 1, promptsSinceSwitch: 0 },
+  )
+  expect(d.target).toBe('opus')
+  expect(d.shouldSwitch).toBe(true)
+})
+
+test('a short go-ahead keeps the model and the strikes, and skips the classifier', async () => {
+  for (const prompt of ['sim', 'ok, pode continuar', 'go ahead']) {
+    expect(decide(base({ prompt }), auto, initialState()).wouldSwitch).toBe(false)
+    expect(needsClassifier(prompt, auto)).toBe(false)
+  }
+  const s = { ...initialState(), strikes: 1 }
+  expect(afterPrompt(s, 'sim', decide(base({ prompt: 'sim' }), auto, s), false).strikes).toBe(1)
+})
+
+test('a prompt the classifier cannot judge alone keeps the current model', async () => {
+  expect(decide(base({ prompt: 'melhora isso', classified: 'unclear' }), auto, initialState()).wouldSwitch).toBe(false)
+})
+
+test('a classifier that did not answer never causes a switch', async () => {
+  expect(decide(base({ classifierFailed: true }), auto, initialState()).wouldSwitch).toBe(false)
 })
 
 test('a cold cache does not hold a big context back', async () => {

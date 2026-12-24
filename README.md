@@ -6,11 +6,13 @@ Plugin para o Claude Code que troca o modelo (haiku, sonnet, opus) a cada prompt
 
 ## Como funciona
 
-1. **Regras locais** (gratuitas, em português e inglês) resolvem os casos óbvios: pedidos simples vão para o Haiku; investigação, arquitetura e depuração difícil vão para o Opus.
-2. **Classificador Haiku** decide só o que nenhuma regra cobriu (custo desprezível por prompt). Pode ser desligado.
-3. **Proteção do cache:** trocar de modelo perde o prompt cache. Com contexto grande e cache quente, o plugin só troca se a economia estimada superar o custo de reescrever o cache. Há também intervalo mínimo entre trocas.
-4. **Respeita você:** se você digitar `/model`, o plugin fica quieto por alguns prompts.
-5. **Retrabalho:** se a resposta falhar duas vezes seguidas, sobe um nível.
+1. **Regras locais** (gratuitas, em português e inglês) resolvem os casos óbvios: pedidos simples vão para o Haiku; investigação, arquitetura e depuração difícil vão para o Opus. Respostas como "sim" ou "pode continuar" mantêm o modelo da tarefa.
+2. **Classificador Haiku** decide só o que nenhuma regra cobriu (cerca de US$ 0,00005 por prompt). Se ele falhar, demorar ou o prompt depender da conversa, vale o modelo da tarefa: o atual ou, depois de uma consulta rápida no Haiku, o de antes dela. A chamada soma cerca de 1 s ao prompt. Pode ser desligado.
+3. **Proteção do cache:** cada modelo tem o seu cache, e trocar reescreve o contexto inteiro. O plugin só desce de modelo se a economia esperada superar esse custo. Há também intervalo mínimo entre trocas.
+4. **Respeita você:** a troca vale por requisição e nunca altera o modelo da sessão nem o seu padrão salvo. Se você mudar o modelo, o plugin solta a rota e fica quieto por alguns prompts.
+5. **Qualidade primeiro:** voltar ao modelo que você escolheu, ou subir um nível quando a resposta falha duas vezes seguidas, não espera intervalo nem depende de custo.
+
+Com uma rota ativa, a linha de modelo do app continua mostrando o da sessão; o status do plugin mostra o que está rodando.
 
 Começa em **dry-run**: só mostra na linha de status o que faria. Quando confiar, ligue o modo `auto`.
 
@@ -31,11 +33,27 @@ Responda `y` para adicionar o marketplace e escolha o escopo. Depois ajuste as o
 /autoswitch dry-run    # só avisa
 /autoswitch on         # troca sozinho
 /autoswitch off        # desliga
+/autoswitch live       # abre o painel ao lado da conversa (Desktop; no terminal, em tela cheia e com 110 colunas)
+/autoswitch stats      # resumo: trocas, recomendações, retenções, custo e economia
+/autoswitch history    # últimos eventos MODEL_* da sessão (até 20)
+/autoswitch context    # última requisição, fração da janela, cache lido e limite
+/autoswitch config     # configuração efetiva, sem alterar nada
+/autoswitch report     # relatório em Markdown para copiar (não grava arquivo)
 ```
+
+A linha de status do terminal mostra o estado depois da sua, por exemplo `⚡ AUTO | Opus → Haiku | CTX 24% | CACHE 92% | SAVE ~68%`. A opção `statusLine` desliga. Ela não aparece no Desktop, que só tem o painel. A economia é a estimativa de lista contra manter o modelo da sessão; `n/d` quer dizer que ainda não há medida.
+
+O painel mostra o modelo ativo, a decisão, o efeito medido e as últimas decisões. Ele só lê o estado que o motor já grava: não gasta tokens e não entra no contexto. Não verificado ao vivo nesta versão; ver a skill.
 
 ## Economia medida
 
-A cada turno da conversa principal o plugin soma o custo real (no modelo que rodou) e o custo dos mesmos tokens no `baselineModel`. O `/autoswitch status` mostra os dois e a diferença. São preços de lista aplicados aos tokens que a API reporta, então a fatura pode diferir (preço negociado, taxa por assento). Subagentes ficam fora da conta.
+O plugin mede cada requisição da conversa principal, e o `/autoswitch status` mostra:
+
+- **custo real**, no modelo que respondeu, mais o classificador;
+- **efeito do plugin**, contra manter o modelo da sessão. A reescrita de cache causada por uma troca conta como custo, então pode ser negativo;
+- **diferença para o modelo de referência** (`baselineModel`), que inclui a sua própria escolha de modelo.
+
+São preços de lista aplicados aos tokens que a API reporta, então a fatura pode diferir (preço negociado, taxa por assento). As comparações supõem que o outro modelo gastaria os mesmos tokens. Subagentes ficam fora da conta.
 
 ## Configuração
 
@@ -45,10 +63,11 @@ A cada turno da conversa principal o plugin soma o custo real (no modelo que rod
 | `defaultModel` | `sonnet` | quando nada decide |
 | `baselineModel` | `opus` | modelo de referência: a economia é medida contra ele |
 | `minModel` / `maxModel` | `haiku` / `opus` | faixa permitida |
-| `contextLimit` | `120000` | contexto acima do qual a troca precisa compensar |
+| `contextLimit` | `120000` | acima disso, com cache quente, não sobe além do modelo que você escolheu (salvo regra forte ou retrabalho) |
 | `cooldown` | `4` | prompts entre trocas |
 | `manualSilence` | `6` | prompts de silêncio após `/model` manual |
 | `expectedTurns` | `8` | turnos assumidos na estimativa de economia |
+| `haikuMaxContext` | `150000` | acima disso o piso é o Sonnet |
 | `useClassifier` | `true` | usar o Haiku nos casos em dúvida |
 | `extraRules` | vazio | uma por linha, `modelo[!]: regex` (`!` = regra forte) |
 | `prices` | tabela padrão | JSON opcional com preços em US$ por milhão |
@@ -64,13 +83,18 @@ opus!: \bprod(uction)? incident\b
 
 - `core/`: lógica de decisão pura (regras, preços, histerese), sem dependência do Claude. É o que um futuro adaptador reaproveita.
 - `hooks/` e `.claude-plugin/`: adaptador do Claude Code.
-- `adapters/codex/`: reservado para o adaptador do Codex (ainda não implementado).
+- `eval/`: conjunto sintético de roteamento, replay local de custo e medição do classificador.
+- `adapters/codex/`: não implementado; o README explica o que o Codex permite hoje.
+- `.claude/skills/model-autoswitch-engineer/`: skill para quem evolui este repositório.
 
 ## Limites
 
 - A economia mostrada é uma **estimativa** (preços de lista e volumes típicos), não a fatura.
 - O plugin troca o modelo da sessão principal, não de subagentes.
-- Se uma organização bloquear um modelo, o plugin tenta e, se falhar, mantém o atual.
+- Se o modelo escolhido der erro (bloqueio da organização, limite de uso), aquele turno falha e o plugin volta ao modelo da sessão nos próximos.
+- Sessões em modelos fora de haiku, sonnet e opus (como o Fable) não são alteradas.
+- A qualidade das respostas por modelo não é medida.
+- As versões até a 0.1.1 gravavam o modelo escolhido como seu padrão global. Ao atualizar, confira a linha Modelo em `/config`.
 
 ---
 
@@ -78,7 +102,7 @@ opus!: \bprod(uction)? incident\b
 
 Claude Code plugin that switches the model (haiku, sonnet, opus) per prompt to cut cost, without you remembering `/model`. It is workflow-agnostic.
 
-**How it works:** free local rules (English and Portuguese) handle obvious cases; a cheap Haiku classifier handles the rest (optional); a cache guard avoids switching on big warm contexts unless the estimated saving beats the re-cache cost; a manual `/model` silences the plugin for a few prompts; repeated rework escalates one tier. It starts in **dry-run**.
+**How it works:** free local rules (English and Portuguese) handle obvious cases; a cheap Haiku classifier handles the rest (optional); a cache guard only steps down when the expected saving beats the re-cache cost; the switch applies per request and never changes your session model or saved default; changing the model yourself silences the plugin for a few prompts; repeated rework escalates one tier. It starts in **dry-run**.
 
 **Install:**
 

@@ -1,6 +1,7 @@
 import type { Complexity, Rule, Tier } from './types'
 
 // Regras padrão, genéricas, em inglês e português. Aplicadas ao texto em minúsculas.
+// Letras acentuadas: usar \p{L} (o \w do JS é só ASCII e perde "segurança", "memória").
 // Leves só valem em prompts curtos e começando pela intenção, para não errar em prompts longos.
 const LIGHT_MAX_CHARS = 220
 
@@ -14,24 +15,35 @@ const LIGHT: string[] = [
 
 const HEAVY: string[] = [
   '\\b(root[- ]cause|causa[- ]raiz)\\b',
-  '\\b(investigat\\w*|investig\\w*)\\b',
+  '\\binvestig\\p{L}*',
   '\\b(debug\\w*|depur\\w*)\\b',
   '\\b(architect\\w*|arquitetur\\w*)\\b',
   '\\b(design (a|the|an)|projete|projetar|desenhe a)\\b',
   '\\b(refactor\\w*|refator\\w*)\\b',
-  '\\b(security (review|audit)|auditoria de seguran\\w+)\\b',
-  '\\b(race condition|deadlock|memory leak|vazamento de mem\\w+)\\b',
+  '\\b(security (review|audit)|auditoria de seguran\\p{L}+)',
+  '\\b(race condition|deadlock|memory leak|vazamento de mem\\p{L}+)',
   '\\b(review (the|this) (pr|pull request|diff)|revis\\w+ (o|esse|este) (pr|pull request|diff))\\b',
   '\\b(trade-?offs?|prós e contras|pros and cons)\\b',
 ]
+
+// Pedido leve seguido de outra ação ("git status e depois corrija..."): não é só leitura.
+const COMPOUND =
+  /\b(e depois|e ent[ãa]o|em seguida|and then|then|e (corrij|implement|cri|ajust|refa|alter|adicion|remov)\p{L}*|and (fix|implement|create|update|change|add|remove|refactor|write)\b)/iu
+
+// Resposta curta que só autoriza seguir: o certo é manter o modelo da tarefa em andamento.
+const CONTINUATION =
+  /^\s*(?:(?:sim|ok(?:ay)?|certo|beleza|perfeito|isso|yes|yep|sure|please|por favor|pode|ent[ãa]o|agora|now|and|e)[\s,.!]*)*(?:(?:pode )?(?:continu(?:e|a|ar)|prosseguir|prossiga|seguir|siga|segue|fazer|mandar|aplicar)|manda(?: ver)?|(?:faz|fa[çc]a|aplique|aplica) (?:isso|assim)|go ahead|go on|keep going|proceed|do (?:it|that))?[\s,.!]*$/iu
+
+export const isContinuation = (prompt: string): boolean =>
+  prompt.trim().length > 0 && prompt.length <= 60 && CONTINUATION.test(prompt)
 
 const STACK_TRACE = /(traceback \(most recent|exception in thread|^\s+at .+\(.+:\d+:\d+\)|^\s+at .+:\d+)/m
 
 export type RuleHit = { tier: Tier; strong: boolean; reason: string }
 
-function matches(pattern: string, text: string): boolean {
+function matches(pattern: string, text: string, flags = 'i'): boolean {
   try {
-    return new RegExp(pattern, 'i').test(text)
+    return new RegExp(pattern, flags).test(text)
   } catch {
     return false // padrão inválido do usuário é ignorado, nunca quebra o hook
   }
@@ -45,21 +57,31 @@ export function matchRules(prompt: string, extra: readonly Rule[]): RuleHit | un
       return { tier: r.tier, strong: r.strong === true, reason: `rule /${r.pattern}/` }
     }
   }
-  if (text.length <= LIGHT_MAX_CHARS) {
-    for (const p of LIGHT) {
-      if (matches(p, text)) return { tier: 'haiku', strong: false, reason: 'simple request' }
-    }
-  }
+  // Pesadas antes das leves: "explique o root cause do deadlock" não é pergunta simples.
   for (const p of HEAVY) {
-    if (matches(p, text)) return { tier: 'opus', strong: false, reason: 'hard reasoning keyword' }
+    if (matches(p, text, 'iu')) return { tier: 'opus', strong: false, reason: 'hard reasoning keyword' }
   }
   if (STACK_TRACE.test(prompt)) return { tier: 'opus', strong: false, reason: 'stack trace' }
+  if (text.length <= LIGHT_MAX_CHARS && !COMPOUND.test(text)) {
+    for (const p of LIGHT) {
+      if (matches(p, text, 'iu')) return { tier: 'haiku', strong: false, reason: 'simple request' }
+    }
+  }
   return undefined
 }
 
-export const COMPLEXITY_LABELS: readonly Complexity[] = ['simple', 'standard', 'hard']
+/**
+ * O que o classificador escolhe -> complexidade. Rótulos descritivos e uma saída "não dá para saber" porque,
+ * com simple/standard/hard, prompts sem contexto ("melhora isso") viravam simple (eval/classifier.mjs).
+ */
+export const CLASSIFIER_LABELS: Readonly<Record<string, Complexity>> = {
+  'quick factual question or lookup': 'simple',
+  'write or change something': 'standard',
+  'hard diagnosis, design or security analysis': 'hard',
+  'unclear without the earlier conversation': 'unclear',
+}
 
-export const tierForComplexity = (c: Complexity): Tier =>
+export const tierForComplexity = (c: Exclude<Complexity, 'unclear'>): Tier =>
   c === 'simple' ? 'haiku' : c === 'hard' ? 'opus' : 'sonnet'
 
 const REWORK =

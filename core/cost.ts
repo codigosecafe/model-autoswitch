@@ -1,65 +1,95 @@
-import { DEFAULT_PRICES, type PriceTable } from './pricing'
-import type { Tier } from './types'
+import { DEFAULT_PRICES, priceAt, type PriceTable } from './pricing'
+import type { State, Tier } from './types'
+import { cacheShare } from './live'
 
-/** Contagem de tokens de um turno, como a API reporta. */
+/** Contagem de tokens de uma requisição (ou turno), como a API reporta. */
 export type Usage = {
   input_tokens: number
   output_tokens: number
   cache_read_input_tokens: number
   cache_creation_input_tokens: number
+  /** Parte de `cache_creation_input_tokens` gravada por 1 h; o resto é 5 min. */
+  ephemeral_1h_input_tokens?: number
 }
 
-/** Custo em US$ de um uso, no preço do modelo `tier`. */
+const promptTokens = (u: Usage): number =>
+  u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
+
+/** Custo em US$. O preço por tamanho de prompt é por requisição: passe uma requisição, não a soma do turno. */
 export function usageCost(u: Usage, tier: Tier, prices: PriceTable = DEFAULT_PRICES): number {
-  const p = prices[tier]
+  const p = priceAt(tier, promptTokens(u), prices)
+  const w1h = Math.min(u.ephemeral_1h_input_tokens ?? 0, u.cache_creation_input_tokens)
   return (
     (u.input_tokens * p.input +
       u.output_tokens * p.output +
       u.cache_read_input_tokens * p.cacheRead +
-      u.cache_creation_input_tokens * p.cacheWrite) /
+      w1h * p.cacheWrite1h +
+      (u.cache_creation_input_tokens - w1h) * p.cacheWrite) /
     1e6
   )
 }
 
-export type Tally = {
-  turns: number
-  /** Custo real dos turnos medidos (cada um no modelo em que rodou). */
-  costUsd: number
-  /** Os mesmos tokens no preço do modelo de referência. */
-  baselineUsd: number
-  turnsByTier: Record<Tier, number>
-}
-
-export const emptyTally = (): Tally => ({
-  turns: 0,
-  costUsd: 0,
-  baselineUsd: 0,
-  turnsByTier: { haiku: 0, sonnet: 0, opus: 0 },
-})
-
 const safe = (n: number): number => (Number.isFinite(n) && n > 0 ? n : 0)
 
-/** Soma um turno: custo real no modelo usado e custo hipotético no de referência. */
-export function addTurn(
-  t: Tally,
-  u: Usage,
-  used: Tier,
-  baseline: Tier,
-  prices: PriceTable = DEFAULT_PRICES,
-): Tally {
-  const clean: Usage = {
-    input_tokens: safe(u.input_tokens),
-    output_tokens: safe(u.output_tokens),
-    cache_read_input_tokens: safe(u.cache_read_input_tokens),
-    cache_creation_input_tokens: safe(u.cache_creation_input_tokens),
-  }
+const clean = (u: Usage): Usage => ({
+  input_tokens: safe(u.input_tokens),
+  output_tokens: safe(u.output_tokens),
+  cache_read_input_tokens: safe(u.cache_read_input_tokens),
+  cache_creation_input_tokens: safe(u.cache_creation_input_tokens),
+  ephemeral_1h_input_tokens: safe(u.ephemeral_1h_input_tokens ?? 0),
+})
+
+/** O mesmo uso sem a troca de modelo: o contexto que já estava em cache teria sido lido, não reescrito. */
+export function withoutRecache(u: Usage, cachedTokens: number): Usage {
+  const cached = u.cache_read_input_tokens + u.cache_creation_input_tokens
+  const read = Math.max(u.cache_read_input_tokens, Math.min(cachedTokens, cached))
+  const write = cached - read
   return {
-    turns: t.turns + 1,
-    costUsd: t.costUsd + usageCost(clean, used, prices),
-    baselineUsd: t.baselineUsd + usageCost(clean, baseline, prices),
-    turnsByTier: { ...t.turnsByTier, [used]: t.turnsByTier[used] + 1 },
+    ...u,
+    cache_read_input_tokens: read,
+    cache_creation_input_tokens: write,
+    ephemeral_1h_input_tokens: Math.min(u.ephemeral_1h_input_tokens ?? 0, write),
   }
 }
 
-/** Economia medida: referência menos real (pode ser negativa). */
-export const savedUsd = (t: Tally): number => t.baselineUsd - t.costUsd
+export type Step = {
+  usage: Usage
+  /** Modelo que respondeu. */
+  used: Tier
+  /** Modelo que o usuário escolheu na sessão. */
+  session: Tier
+  baseline: Tier
+  /** O cache da conversa estava quente quando a requisição saiu. */
+  cacheWarm: boolean
+  /** O plugin trocou o modelo desta requisição. */
+  routed: boolean
+  /** Primeira requisição do turno: conta um turno. */
+  isFirst: boolean
+}
+
+/** Soma uma requisição: custo real, no modelo da sessão (sem o plugin) e no modelo de referência. */
+export function addStep(s: State, step: Step, prices: PriceTable = DEFAULT_PRICES): State {
+  const u = clean(step.usage)
+  const { used } = step
+  const cost = usageCost(u, used, prices)
+  // Trocou de modelo com o cache quente: a reescrita é custo da troca, e a referência não a pagaria.
+  const switched = s.last !== null && s.last.tier !== used && step.cacheWarm
+  const kept = switched ? withoutRecache(u, s.last!.context) : u
+  const plugin = step.routed || (switched && s.last!.routed)
+  return {
+    ...s,
+    turns: s.turns + (step.isFirst ? 1 : 0),
+    turnsByTier: step.isFirst ? { ...s.turnsByTier, [used]: s.turnsByTier[used] + 1 } : s.turnsByTier,
+    costUsd: s.costUsd + cost,
+    baselineUsd: s.baselineUsd + usageCost(kept, step.baseline, prices),
+    sessionUsd: s.sessionUsd + (plugin ? usageCost(kept, step.session, prices) : cost),
+    last: { tier: used, context: promptTokens(u), routed: step.routed, cache: cacheShare(u) },
+  }
+}
+
+/** Efeito líquido do plugin: o que a sessão custaria sem ele, menos o real e o classificador. */
+export const pluginSavedUsd = (s: State): number => s.sessionUsd - s.costUsd - s.classifierUsd
+
+/** Diferença para o modelo de referência (inclui a escolha do próprio usuário, não só o plugin). */
+export const savedUsd = (s: Pick<State, 'baselineUsd' | 'costUsd'> & { classifierUsd?: number }): number =>
+  s.baselineUsd - s.costUsd - (s.classifierUsd ?? 0)

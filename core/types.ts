@@ -6,7 +6,7 @@ export const TIERS: readonly Tier[] = ['haiku', 'sonnet', 'opus']
 export type Mode = 'off' | 'dry-run' | 'auto'
 
 /** Resultado do classificador barato (ou undefined quando indisponível). */
-export type Complexity = 'simple' | 'standard' | 'hard'
+export type Complexity = 'simple' | 'standard' | 'hard' | 'unclear'
 
 export type Rule = {
   /** Expressão regular (sem barras), aplicada ao texto em minúsculas. */
@@ -21,7 +21,7 @@ export type Config = {
   defaultTier: Tier
   minTier: Tier
   maxTier: Tier
-  /** Acima deste contexto (tokens) com cache quente, só troca se compensar. */
+  /** Acima deste contexto (tokens) com cache quente, não sobe além do modelo do usuário sem regra forte ou retrabalho. */
   contextLimit: number
   /** Modelo de referência para medir a economia (o que você usaria sem o plugin). */
   baselineTier: Tier
@@ -31,8 +31,14 @@ export type Config = {
   manualSilence: number
   /** Turnos futuros assumidos para estimar a economia de uma troca. */
   expectedTurns: number
+  /** Acima deste contexto o piso é o Sonnet (janela do Haiku 4.5, usado em Bedrock/Vertex/Foundry). */
+  haikuMaxContext: number
   useClassifier: boolean
   extraRules: Rule[]
+  /** Desligado por padrão: troca releituras idênticas de arquivo por uma referência curta. */
+  dedupeReads?: boolean
+  /** Liga a linha de status do plugin no terminal, composta com a sua. */
+  statusLine?: boolean
 }
 
 export type State = {
@@ -47,17 +53,41 @@ export type State = {
   costUsd: number
   baselineUsd: number
   turnsByTier: Record<Tier, number>
+  /** Os mesmos turnos se o plugin não tivesse mexido no modelo da sessão. */
+  sessionUsd: number
+  /** Custo do classificador, já fora de `costUsd`. */
+  classifierUsd: number
+  /** Modelo que o plugin aplica às requisições; null = o da sessão. */
+  route: Tier | null
+  /** Modelo da tarefa antes de uma consulta rápida no Haiku; é para ele que se volta. */
+  resume: Tier | null
+  /** Último modelo de sessão visto; mudou = o usuário trocou. */
+  sessionModel: string | null
+  /** Última requisição medida, para achar a recriação de cache causada por troca. */
+  last: { tier: Tier; context: number; routed: boolean; cache?: number | null } | null
+  /** Janela de contexto do modelo da sessão, em tokens; null antes da primeira medida. */
+  window: number | null
+  /** Modelo que o motor recomendou no último prompt, quando difere do ativo (dry-run ou troca não feita). */
+  recommended: Tier | null
 }
 
 export type Input = {
   prompt: string
+  /** Modelo em uso agora (a rota do plugin, se houver; senão o da sessão). */
   currentTier: Tier | undefined
+  /** Modelo que o usuário escolheu na sessão; ausente = igual a `currentTier`. */
+  sessionTier?: Tier
   contextTokens: number
   cacheWarm: boolean
+  cacheTtl?: '5m' | '1h'
   classified?: Complexity
+  /** O classificador foi chamado e não respondeu: sem evidência, não troca. */
+  classifierFailed?: boolean
 }
 
 export type Decision = {
+  /** Modelo em uso quando a decisão foi tomada. */
+  from?: Tier
   target: Tier
   /** Verdadeiro quando o plugin quer trocar (e o modo permite). */
   shouldSwitch: boolean
@@ -78,6 +108,7 @@ export const DEFAULT_CONFIG: Config = {
   cooldown: 4,
   manualSilence: 6,
   expectedTurns: 8,
+  haikuMaxContext: 150_000,
   useClassifier: true,
   extraRules: [],
 }
@@ -92,10 +123,21 @@ export const initialState = (): State => ({
   costUsd: 0,
   baselineUsd: 0,
   turnsByTier: { haiku: 0, sonnet: 0, opus: 0 },
+  sessionUsd: 0,
+  classifierUsd: 0,
+  route: null,
+  resume: null,
+  sessionModel: null,
+  last: null,
+  window: null,
+  recommended: null,
 })
 
 /** Estado salvo por uma versão anterior pode não ter os campos novos: completa com os iniciais. */
 export const normalizeState = (raw: Partial<State> | undefined): State => {
   const d = initialState()
-  return { ...d, ...raw, turnsByTier: { ...d.turnsByTier, ...(raw?.turnsByTier ?? {}) } }
+  const s = { ...d, ...raw, turnsByTier: { ...d.turnsByTier, ...(raw?.turnsByTier ?? {}) } }
+  // Sessão medida por versão anterior: sem o contrafactual, assume efeito zero até aqui.
+  if (raw && raw.sessionUsd === undefined) s.sessionUsd = s.costUsd
+  return s
 }

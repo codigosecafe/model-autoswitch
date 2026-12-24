@@ -1,5 +1,5 @@
-import { DEFAULT_PRICES, perTurnSaving, recacheCost, type PriceTable } from './pricing'
-import { isRework, matchRules, tierForComplexity } from './rules'
+import { DEFAULT_PRICES, expectedSaving, type PriceTable } from './pricing'
+import { isContinuation, isRework, matchRules, tierForComplexity } from './rules'
 import { TIERS, type Config, type Decision, type Input, type State, type Tier } from './types'
 
 /** Nível de um id de modelo (`claude-sonnet-5-5`, `sonnet`, ...); undefined se desconhecido. */
@@ -7,8 +7,6 @@ export function tierOf(modelId: string | undefined): Tier | undefined {
   const id = (modelId ?? '').toLowerCase()
   return TIERS.find(t => id.includes(t))
 }
-
-const HAIKU_MAX_CONTEXT = 150_000
 
 const rank = (t: Tier): number => TIERS.indexOf(t)
 const clamp = (t: Tier, min: Tier, max: Tier): Tier =>
@@ -38,19 +36,35 @@ export function decide(
   if (cfg.mode === 'off') return keep(current ?? cfg.defaultTier, 'mode off')
   if (current === undefined) return keep(cfg.defaultTier, 'current model unknown')
 
-  // 1. alvo: regra > classificador > padrão
+  const session = input.sessionTier ?? current
+
+  // 1. alvo: regra > classificador > padrão; sem evidência nova, fica onde está
   const hit = matchRules(input.prompt, cfg.extraRules)
+  // O Haiku da rota serve à consulta, não à tarefa: sem evidência nova, volta-se ao modelo dela.
+  const task = taskTier(current, session, state)
   let target: Tier
   let source: Decision['source']
   let why: string
-  if (hit) {
+  if (!hit && isContinuation(input.prompt)) {
+    target = task
+    source = 'none'
+    why = 'continuation: same task'
+  } else if (hit) {
     target = hit.tier
     source = 'rule'
     why = hit.reason
+  } else if (input.classified === 'unclear') {
+    target = task
+    source = 'classifier'
+    why = 'depends on the conversation'
   } else if (input.classified) {
     target = tierForComplexity(input.classified)
     source = 'classifier'
     why = `classified ${input.classified}`
+  } else if (input.classifierFailed) {
+    target = task
+    source = 'none'
+    why = 'classifier unavailable'
   } else {
     target = cfg.defaultTier
     source = 'default'
@@ -58,14 +72,15 @@ export function decide(
   }
 
   // 2. retrabalho repetido sobe um nível
-  if (isRework(input.prompt) && state.strikes >= 1) {
+  const escalate = isRework(input.prompt) && state.strikes >= 1
+  if (escalate) {
     target = bump(rank(target) < rank(current) ? current : target)
     why += ' + rework escalation'
   }
   target = clamp(target, cfg.minTier, cfg.maxTier)
-  // Haiku tem janela menor: com contexto grande, o piso é o Sonnet (margem conservadora).
-  if (target === 'haiku' && input.contextTokens > HAIKU_MAX_CONTEXT) {
-    target = 'sonnet'
+  // Haiku 4.5 tem janela menor e o 5.5 custa 5x acima de 100k: com contexto grande, o piso é o Sonnet.
+  if (target === 'haiku' && input.contextTokens > cfg.haikuMaxContext) {
+    target = clamp('sonnet', cfg.minTier, cfg.maxTier)
     why += ` (context ${Math.round(input.contextTokens / 1000)}k too big for haiku: sonnet floor)`
   }
 
@@ -77,36 +92,67 @@ export function decide(
   // 3. o usuário trocou na mão há pouco
   if (state.silenceLeft > 0) return { ...keep(current, 'manual /model respected'), source }
 
-  // 4. cooldown (subida forte ignora)
-  if (state.promptsSinceSwitch < cfg.cooldown && !(goingUp && strong)) {
+  // Voltar ao modelo que o usuário escolheu, ou subir por retrabalho, não espera nem depende de custo.
+  const protectsQuality = goingUp && (strong || escalate || rank(target) <= Math.max(rank(session), rank(task)))
+
+  // 4. cooldown
+  if (state.promptsSinceSwitch < cfg.cooldown && !protectsQuality) {
     return { ...keep(current, 'cooldown'), source }
   }
 
-  // 5. proteção do cache: contexto grande e quente
-  const per = perTurnSaving(current, target, prices)
-  const saving = per * cfg.expectedTurns
+  // 5. custo: descer precisa dar lucro contando a reescrita do cache; subir além do usuário, só com contexto pequeno
+  const saving = expectedSaving(
+    current,
+    target,
+    {
+      contextTokens: input.contextTokens,
+      cacheWarm: input.cacheWarm,
+      cacheTtl: input.cacheTtl ?? '5m',
+      // Consulta rápida: vale por um prompt, depois a tarefa volta ao modelo dela.
+      turns: target === 'haiku' ? 1 : cfg.expectedTurns,
+    },
+    prices,
+  )
   const big = input.cacheWarm && input.contextTokens > cfg.contextLimit
-  if (big && !strong) {
-    const cost = recacheCost(input.contextTokens, target, prices)
-    if (goingUp || saving <= cost) {
-      return { ...keep(current, `context ${Math.round(input.contextTokens / 1000)}k warm: switch not worth it`), source }
-    }
+  if (!strong && !protectsQuality && (goingUp ? big : saving <= 0)) {
+    return { ...keep(current, `context ${Math.round(input.contextTokens / 1000)}k ${input.cacheWarm ? 'warm' : 'cold'}: switch not worth it`), source }
   }
 
   const wouldSwitch = true
   return {
+    from: current,
     target,
     wouldSwitch,
     shouldSwitch: wouldSwitch && cfg.mode === 'auto',
     reason: why,
     source,
-    estSavingUsd: Math.max(saving, 0),
+    estSavingUsd: saving,
   }
+}
+
+/** Modelo da tarefa em andamento. No Haiku por rota do plugin, é o de antes da consulta (ou o da sessão). */
+const taskTier = (current: Tier, session: Tier, state: State): Tier =>
+  current === 'haiku' && session !== 'haiku' ? (state.resume ?? session) : current
+
+/**
+ * Prompt digitado com um turno rodando: só regras locais e só para cima, até o modelo da tarefa ou da sessão.
+ * Devolve o novo modelo, ou undefined para não mexer.
+ */
+export function midTurnUpgrade(prompt: string, route: Tier, session: Tier, cfg: Config, state: State): Tier | undefined {
+  const hit = matchRules(prompt, cfg.extraRules)
+  const task = taskTier(route, session, state)
+  const top = rank(session) > rank(task) ? session : task
+  const want = hit ? clamp(hit.tier, cfg.minTier, cfg.maxTier) : task
+  const target = rank(want) > rank(top) ? top : want
+  return rank(target) > rank(route) ? target : undefined
 }
 
 /** O adaptador deve rodar o classificador? Só se nenhuma regra decide e ele está ligado. */
 export const needsClassifier = (prompt: string, cfg: Config): boolean =>
-  cfg.mode !== 'off' && cfg.useClassifier && matchRules(prompt, cfg.extraRules) === undefined
+  cfg.mode !== 'off' &&
+  cfg.useClassifier &&
+  matchRules(prompt, cfg.extraRules) === undefined &&
+  !isContinuation(prompt)
 
 /** Atualiza o estado depois de um prompt tratado. */
 export function afterPrompt(state: State, prompt: string, d: Decision, didSwitch: boolean): State {
@@ -114,15 +160,18 @@ export function afterPrompt(state: State, prompt: string, d: Decision, didSwitch
     ...state,
     promptsSinceSwitch: didSwitch ? 0 : state.promptsSinceSwitch + 1,
     silenceLeft: Math.max(0, state.silenceLeft - 1),
-    strikes: isRework(prompt) ? state.strikes + 1 : 0,
+    strikes: isRework(prompt) ? state.strikes + 1 : isContinuation(prompt) ? state.strikes : 0,
     switches: state.switches + (didSwitch ? 1 : 0),
+    resume: didSwitch ? (d.target === 'haiku' ? (d.from ?? null) : null) : state.resume,
     estSavedUsd: state.estSavedUsd + (didSwitch ? d.estSavingUsd : 0),
   }
 }
 
-/** O usuário digitou /model: fica quieto por `manualSilence` prompts. */
+/** O usuário trocou o modelo: a rota do plugin cai e ele fica quieto por `manualSilence` prompts. */
 export const onManualSwitch = (state: State, cfg: Config): State => ({
   ...state,
   silenceLeft: cfg.manualSilence,
   promptsSinceSwitch: 0,
+  route: null,
+  resume: null,
 })
