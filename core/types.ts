@@ -127,6 +127,8 @@ export type State = {
   sessionModel: string | null
   /** Última requisição medida, para achar a recriação de cache causada por troca. */
   last: { tier: Tier; context: number; routed: boolean; cache?: number | null } | null
+  /** Contexto que o modelo da rota já tinha em cache ao abrir a conversa. O da sessão teria de escrevê-lo: não é custo da volta. */
+  borrowed: number
   /** Janela de contexto do modelo da sessão, em tokens; null antes da primeira medida. */
   window: number | null
   /** Modelo que o motor recomendou no último prompt, quando difere do ativo (dry-run ou troca não feita). */
@@ -221,6 +223,7 @@ export const initialState = (): State => ({
   resume: null,
   sessionModel: null,
   last: null,
+  borrowed: 0,
   window: null,
   recommended: null,
   caches: {},

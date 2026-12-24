@@ -115,6 +115,7 @@ export function decide(
       // Consulta rápida: vale por um prompt, depois a tarefa volta ao modelo dela.
       turns: target === 'haiku' ? 1 : cfg.expectedTurns,
       targetWarm,
+      returns: target === 'haiku',
     },
     prices,
   )
