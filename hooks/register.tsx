@@ -4,6 +4,8 @@ import type { Register } from 'claude-code'
 import {
   CLASSIFIER_LABELS,
   decideRead,
+  panelModel,
+  panelRows,
   isFullRead,
   readSig,
   remember,
@@ -176,6 +178,18 @@ export const register: Register = (on, options) => {
       await update($, readsAtom, m => remember(m, path, { id: e.tool_use_id as string, sig, lines }))
     }
     return out
+  }).catch(($, e, next) => next(e))
+
+  // Painel lateral: só lê o estado que o motor já grava; nada é calculado aqui nem vai ao contexto.
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const cfg = await effective($, base)
+    const rows = panelRows(panelModel(normalizeState(await read($, stateAtom)), cfg.mode, cfg.baselineTier, await read($, logAtom)))
+    return (
+      <Box flexDirection="column">
+        {rows.map(r => <Text dimColor={r.dim}>{r.text}</Text>)}
+      </Box>
+    )
   })
 
   on('tool.call', { tool: 'mcp__model-autoswitch__autoswitch' }, async ($, e) => {
@@ -263,9 +277,13 @@ export const register: Register = (on, options) => {
 
 /** A leitura ainda está na conversa enviada? Compactada, ela sai do contexto e não serve de referência. */
 async function inConversation($: any, toolUseId: string): Promise<boolean> {
-  const rows = await $.session.messages({ as: 'api' })
-  if (!Array.isArray(rows)) return false
-  return rows.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === 'tool_result' && b.tool_use_id === toolUseId))
+  try {
+    const rows = await $.session.messages({ as: 'api' })
+    if (!Array.isArray(rows)) return false
+    return rows.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === 'tool_result' && b.tool_use_id === toolUseId))
+  } catch {
+    return false // sem leitura da conversa, não há referência: lê o arquivo
+  }
 }
 
 /** Configuração em vigor: o modo escolhido em /autoswitch vale sobre o da configuração. */
@@ -304,8 +322,15 @@ async function classify($: any, text: string): Promise<Complexity | undefined> {
 }
 
 /** Aplica on/off/dry-run (se pedido) e devolve o texto de status. */
+/** Id do painel lateral; um painel por id. */
+const PANE = 'autoswitch-live'
+
 async function runAutoswitch($: any, base: Config, args: string): Promise<string> {
   const arg = args.trim().toLowerCase()
+  if (arg === 'live' || arg === 'painel') {
+    await $.ui.open({ id: PANE, title: 'Autoswitch' })
+    return 'Painel Autoswitch aberto ao lado da conversa.'
+  }
   if (arg === 'on' || arg === 'auto') await update($, modeAtom, () => 'auto')
   else if (arg === 'off') await update($, modeAtom, () => 'off')
   else if (arg === 'dry-run' || arg === 'dry') await update($, modeAtom, () => 'dry-run')

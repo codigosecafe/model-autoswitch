@@ -119,7 +119,7 @@ Medido nos transcripts locais, sem chamadas à API. Preço de lista, escrita de 
 
 ## Deduplicação de releituras (protótipo, desligada por padrão)
 
-- Implementação: `core/reads.ts` (lógica pura, 3 testes) e hook `tool.call` em `Read` em `hooks/register.ts`. Opção `dedupeReads` (padrão `false`).
+- Implementação: `core/reads.ts` (lógica pura, 3 testes) e hook `tool.call` em `Read` em `hooks/register.tsxx`. Opção `dedupeReads` (padrão `false`).
 - Só age sobre leitura completa (sem `offset`, `limit` ou `pages`), com arquivo que mudou em tamanho ou mtime igual ao da leitura anterior, e com a leitura anterior ainda presente em `$.session.messages({ as: 'api' })`. Compactada, sai do contexto e não gera referência.
 - A referência é um resultado de texto curto no lugar do conteúdo. Não muda mensagens antigas, então não quebra o prefixo do cache.
 - **Testes:** 5 de hook com motor simulado (`hooks/reads.test.ts`): deduplica com a leitura no contexto, não deduplica depois da compactação, nem com arquivo alterado, nem em leitura parcial, e fica desligada por padrão. Total: 58 passando.

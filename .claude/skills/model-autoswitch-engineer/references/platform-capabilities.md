@@ -27,3 +27,12 @@ Não verificado: modelo bloqueado por `availableModels` na rota (o plugin volta 
 - `codex exec -m <modelo>`: escolha por execução.
 
 Logo, hoje só dá para rotear o Codex por um cliente do app-server ou por wrapper de `codex exec`. Um hook pode, no máximo, sugerir. Não simular troca.
+
+## Painel lateral (Autoswitch Live)
+
+- **Mecanismo oficial:** `$.ui.open({ id, title })` abre um painel, desenhado pelo hook `ui.render` em `{ component: 'Pane', requestId: id }`. É o mesmo mecanismo que o `filetree` 0.9.1 usa (`hooks/pane.tsx`), que exige Claude Code 2.1.306 ou mais novo.
+- **Desktop:** o painel encaixa na lateral direita. **Terminal:** exige layout em tela cheia (`/tui fullscreen`) e no mínimo 110 colunas; abaixo disso não há painel.
+- **Renderização:** o módulo é `hooks/register.tsx` (JSX com `h`). Os elementos vêm de `$.ui.resolve(e)`, então o mesmo código serve aos dois ambientes.
+- **Atualização:** o hook lê `$.state` (atoms). Escritas nesses atoms redesenham o painel, sem polling.
+- **Verificação:** `claude plugin test` monta o painel em `terminal` e `desktop` e confere o texto desenhado. Isso prova o hook, não a pintura. A pintura real (Desktop e terminal) **não foi verificada**: a sessão CLI abre com um diálogo de confiança que não consegui responder pela ferramenta de terminal.
+- **Não verificado:** statusline (API não checada nesta rodada), eventos `MODEL_*` como stream, controles do painel, relatórios por período.

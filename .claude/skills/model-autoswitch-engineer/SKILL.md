@@ -16,7 +16,7 @@ Objetivo: menor custo **por tarefa concluída**, sem perder qualidade, seguranç
 | Preços e economia esperada de uma troca | `core/pricing.ts` |
 | Medição e contrafactual | `core/cost.ts` |
 | Estado e configuração | `core/types.ts` (espelhar em `types/index.d.ts` e `plugin.json`) |
-| Adaptador do Claude Code | `hooks/register.ts` |
+| Adaptador do Claude Code | `hooks/register.tsxx` |
 | Avaliação | `eval/` |
 
 `core/` não importa `claude-code` nem usa `$`. Novo fornecedor é novo adaptador, não `if` no core.
